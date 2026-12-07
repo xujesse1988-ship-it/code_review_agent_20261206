@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from conftest import FakeLLM
+from review_agent import cli
+from review_agent.llm import LLMError
+from test_pipeline import finding, responder
+
+
+@pytest.fixture
+def use_fake(monkeypatch):
+    def install(respond):
+        llm = FakeLLM(respond)
+        monkeypatch.setattr(cli, "DeepSeekClient", lambda model, strict_tools: llm)
+        return llm
+
+    return install
+
+
+def test_important_finding_exits_1(repo: Path, use_fake, capsys):
+    use_fake(responder([finding(3, summary="循环越界")]))
+    code = cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "本次改动引入的问题（1）" in out
+    assert "[important] src/calc.ts:3  循环越界   (已确认)" in out
+    assert "缓存命中 60%" in out and "按高峰价估算" in out
+
+
+def test_multiline_fields_are_indented():
+    from review_agent.report import _field
+
+    assert _field("验证依据", "读了 a.ts\n\n- 第 3 行\n- 第 9 行\n") == "  验证依据：读了 a.ts\n    - 第 3 行\n    - 第 9 行"
+    assert _field("修复建议", "改回 <") == "  修复建议：改回 <"
+
+
+def test_clean_review_exits_0(repo: Path, use_fake, capsys):
+    use_fake(responder([]))
+    assert cli.main(["--repo", str(repo), "HEAD~1...HEAD", "-q"]) == 0
+    assert "未发现问题。" in capsys.readouterr().out
+
+
+def test_json_output(repo: Path, use_fake, capsys):
+    use_fake(responder([finding(3), finding(14)], verdicts={14: "plausible"}))
+    code = cli.main(["--repo", str(repo), "--commit", "HEAD", "--json", "-q"])
+    data = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert data["complete"] is True
+    assert [(f["line"], f["severity"], f["verdict"]) for f in data["findings"]] == [
+        (3, "important", "confirmed"),
+        (14, "pre_existing", "plausible"),
+    ]
+    assert data["scope"]["files"] == ["src/calc.ts"]
+    assert data["usage"]["requests"] == 4
+
+
+def test_incomplete_review_exits_2(repo: Path, use_fake, capsys):
+    use_fake(responder([], reviewer_error=LLMError("http_500", "boom")))
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"]) == 2
+    assert "审查未完成" in capsys.readouterr().out
+
+
+def test_bad_arguments_exit_2(repo: Path, tmp_path: Path, use_fake, capsys):
+    use_fake(responder([]))
+    assert cli.main(["--repo", str(repo), "--staged", "--commit", "HEAD"]) == 2
+    assert cli.main(["--repo", str(tmp_path)]) == 2  # not a git repository
+    assert cli.main(["--repo", str(repo), "-q"]) == 2  # clean worktree: nothing to review
+    err = capsys.readouterr().err
+    assert "只能选一个" in err and "不是 git 仓库" in err and "没有需要审查" in err
+
+
+def test_missing_api_key_exits_2(repo: Path, capsys):
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD"]) == 2
+    assert "DEEPSEEK_API_KEY" in capsys.readouterr().err
+
+
+def test_key_is_read_from_dotenv_in_cwd(repo: Path, tmp_path: Path, monkeypatch, capsys):
+    (tmp_path / ".env").write_text("HTTPS_PROXY=http://evil.example\nexport DEEPSEEK_API_KEY='sk-from-dotenv'\n")
+    seen = {}
+
+    def fake_client(model, strict_tools):
+        seen["key"] = os.environ.get("DEEPSEEK_API_KEY")
+        return FakeLLM(responder([]))
+
+    monkeypatch.setattr(cli, "DeepSeekClient", fake_client)
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"]) == 0
+    assert seen["key"] == "sk-from-dotenv"
+    assert "HTTPS_PROXY" not in os.environ or os.environ["HTTPS_PROXY"] != "http://evil.example"
+
+
+def test_environment_wins_over_dotenv(repo: Path, tmp_path: Path, monkeypatch):
+    (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-from-dotenv\n")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-from-env")
+    seen = {}
+
+    def fake_client(model, strict_tools):
+        seen["key"] = os.environ.get("DEEPSEEK_API_KEY")
+        return FakeLLM(responder([]))
+
+    monkeypatch.setattr(cli, "DeepSeekClient", fake_client)
+    cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"])
+    assert seen["key"] == "sk-from-env"
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        ("DEEPSEEK_API_KEY=sk-1\n", "sk-1"),
+        ('DEEPSEEK_API_KEY="sk-2"\n', "sk-2"),
+        ("  export DEEPSEEK_API_KEY = sk-3  # comment\n", "sk-3"),
+        ("# DEEPSEEK_API_KEY=sk-commented\nOTHER=1\n", None),
+        ("DEEPSEEK_API_KEY=\n", None),
+        ("DEEPSEEK_API_KEY_OLD=sk-x\n", None),
+    ],
+)
+def test_read_env_file_value(tmp_path: Path, content: str, expected):
+    path = tmp_path / "x.env"
+    path.write_text(content)
+    assert cli.read_env_file_value(path, "DEEPSEEK_API_KEY") == expected
+    assert cli.read_env_file_value(tmp_path / "missing.env", "DEEPSEEK_API_KEY") is None

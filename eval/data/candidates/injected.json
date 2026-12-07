@@ -1,0 +1,880 @@
+{
+  "repo_head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+  "generated": "2026-12-07",
+  "instructions": "每个候选是一个植入后让测试失败的缺陷，已放进写那几行代码的提交 commit.base 的副本 commit.sha 里（在 repo 指向的工作副本中）。把要用的改成 \"keep\": true；改动若碰巧是等价的写法或只影响日志，改成 false。可以改 description。改完运行 python -m eval.build_dataset --repo <repo> --finalize。",
+  "candidates": [
+    {
+      "id": "inject-84e5edd5",
+      "keep": true,
+      "note": "Claude 初审：保留。评论恰好 500 字被拒，与报错文案“不能超过 500 字符”矛盾。",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "5d1e3fb8311b4bd4e8c57dfbea1ce6647b046fbb",
+        "ref": "refs/eval/injected/84e5edd5",
+        "base": "55d97af225b988e37bb7f45e33714f50f554384e",
+        "date": "2026-04-06",
+        "subject": "feat(review): 实现评价提交、评价列表与评分计算 [#39]"
+      },
+      "paths": [
+        "server/modules/review/service.ts"
+      ],
+      "diff_lines": 341,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`if (input.comment !== undefined && input.comment !== null && input.comment.length >= 500) {` 应为 `if (input.comment !== undefined && input.comment !== null && input.comment.length > 500) {`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/review/service.ts",
+              "start_line": 330,
+              "end_line": 330,
+              "code": [
+                "330:     if (input.comment !== undefined && input.comment !== null && input.comment.length >= 500) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/review/service.ts",
+        "base_line": 330,
+        "head_line": 336,
+        "original": [
+          "    if (input.comment !== undefined && input.comment !== null && input.comment.length > 500) {"
+        ],
+        "replacement": [
+          "    if (input.comment !== undefined && input.comment !== null && input.comment.length >= 500) {"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 124,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/review/review-submit.test.ts > POST /api/reviews — 提交评价 comment 恰好 500 字符时应允许通过"
+        ]
+      }
+    },
+    {
+      "id": "inject-36415879",
+      "keep": true,
+      "note": "Claude 初审：保留。scoreA 为 30 被拒、scoreB 为 30 可以，两边不对称。",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "4bf6ffe7e855338af28f926d39d9f34e59edacef",
+        "ref": "refs/eval/injected/36415879",
+        "base": "0a66890f27622b3085ccec4642d059f0f2c2849c",
+        "date": "2026-04-05",
+        "subject": "feat(match-record): 实现战绩录入与删除的 Service/Repository/Controller [#36]"
+      },
+      "paths": [
+        "server/modules/match-record/service.ts"
+      ],
+      "diff_lines": 583,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`game.scoreA >= 30 ||` 应为 `game.scoreA > 30 ||`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/match-record/service.ts",
+              "start_line": 170,
+              "end_line": 170,
+              "code": [
+                "170:         game.scoreA >= 30 ||"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/match-record/service.ts",
+        "base_line": 170,
+        "head_line": 203,
+        "original": [
+          "        game.scoreA > 30 ||"
+        ],
+        "replacement": [
+          "        game.scoreA >= 30 ||"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 176,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/match-record/record-crud.test.ts > MatchRecordService.createMatchRecord should accept valid score at upper boundary (30 vs 30)"
+        ]
+      }
+    },
+    {
+      "id": "inject-ac066b80",
+      "keep": true,
+      "note": "Claude 初审：保留。分页 skip 少减 1，第 1 页拿到的是第 2 页。与 f4e5901c 来自同一提交，定稿时同组。",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "4d8010df39c16523a9d686b5df3d21bf25a50ed9",
+        "ref": "refs/eval/injected/ac066b80",
+        "base": "96a7ae94937f6f51a4cdcba8f068d3ec4de19d06",
+        "date": "2026-04-04",
+        "subject": "feat(notification): 实现通知模块 — 查询、已读管理、创建接口与过期清理 [#25]"
+      },
+      "paths": [
+        "server/modules/notification/repository.ts"
+      ],
+      "diff_lines": 87,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`skip: query.page * query.pageSize,` 应为 `skip: (query.page - 1) * query.pageSize,`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/notification/repository.ts",
+              "start_line": 46,
+              "end_line": 46,
+              "code": [
+                "46:         skip: query.page * query.pageSize,"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/notification/repository.ts",
+        "base_line": 46,
+        "head_line": 46,
+        "original": [
+          "        skip: (query.page - 1) * query.pageSize,"
+        ],
+        "replacement": [
+          "        skip: query.page * query.pageSize,"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 118,
+        "tests_failed": 8,
+        "failed_examples": [
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should filter by isRead=false to return only unread notifications",
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should filter by isRead=true to return only read notifications",
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should not return other users notifications (data isolation)",
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should return all notifications when isRead is not provided",
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should return notification items with correct shape"
+        ]
+      }
+    },
+    {
+      "id": "inject-644eeab4",
+      "keep": true,
+      "note": "Claude 初审：保留。同上，评价列表的分页。与 84e5edd5 来自同一提交，定稿时同组。",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "890b24e5ebf14df271801f1df42669d52be06d5b",
+        "ref": "refs/eval/injected/644eeab4",
+        "base": "55d97af225b988e37bb7f45e33714f50f554384e",
+        "date": "2026-04-06",
+        "subject": "feat(review): 实现评价提交、评价列表与评分计算 [#39]"
+      },
+      "paths": [
+        "server/modules/review/repository.ts"
+      ],
+      "diff_lines": 88,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`const skip = query.page * query.pageSize;` 应为 `const skip = (query.page - 1) * query.pageSize;`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/review/repository.ts",
+              "start_line": 28,
+              "end_line": 28,
+              "code": [
+                "28:     const skip = query.page * query.pageSize;"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/review/repository.ts",
+        "base_line": 28,
+        "head_line": 28,
+        "original": [
+          "    const skip = (query.page - 1) * query.pageSize;"
+        ],
+        "replacement": [
+          "    const skip = query.page * query.pageSize;"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 124,
+        "tests_failed": 3,
+        "failed_examples": [
+          "tests/integration/paths/group-class-to-review.test.ts > 关键路径: 教练团课全流程（发布→报名→结束→评价+战绩） 完整正常流程: 发布团课 → 学员报名 → 团课状态变为已结束 → 学员提交评价 → 教练平均评分更新 → 学员录入战绩",
+          "tests/integration/review/review.test.ts > GET /api/coaches/:id/reviews should return paginated review list with reviewer info",
+          "tests/integration/review/review.test.ts > GET /api/coaches/:id/reviews should support pagination"
+        ]
+      }
+    },
+    {
+      "id": "inject-3a07abca",
+      "keep": true,
+      "note": "Claude 初审：保留。&& 写成 ||，活动只要是 open 状态，有人加入就被标成已满。与 c7c1f788 同组。",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "23c88f7be111d59bc2558256ac890064233e024f",
+        "ref": "refs/eval/injected/3a07abca",
+        "base": "066b9bea9ebebc2c629617537bc2b4c6bc2a5a2c",
+        "date": "2026-04-04",
+        "subject": "feat(activity): 实现活动创建、列表查询、详情及参与管理 [#28]"
+      },
+      "paths": [
+        "server/modules/activity/repository.ts"
+      ],
+      "diff_lines": 599,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (count >= activity.maxParticipants || activity.status === 'open') {` 应为 `if (count >= activity.maxParticipants && activity.status === 'open') {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/activity/repository.ts",
+              "start_line": 411,
+              "end_line": 411,
+              "code": [
+                "411:       if (count >= activity.maxParticipants || activity.status === 'open') {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/activity/repository.ts",
+        "base_line": 411,
+        "head_line": 400,
+        "original": [
+          "      if (count >= activity.maxParticipants && activity.status === 'open') {"
+        ],
+        "replacement": [
+          "      if (count >= activity.maxParticipants || activity.status === 'open') {"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 205,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/integration/paths/activity-to-match-record.test.ts > 关键路径: 约球活动全流程（发起→加入→结束→录入战绩→查看战绩） 完整流程含双打和临时用户: 4人活动 → 双打战绩录入（含 guestName）"
+        ]
+      }
+    },
+    {
+      "id": "inject-c7c1f788",
+      "keep": true,
+      "note": "Claude 初审：保留。发起人检查写反：发起人反而被拒，其他人可以修改。较容易发现。与 3a07abca 同组。",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "1f8b7f2b1337844c6a338c6d6ad60c453c57afc2",
+        "ref": "refs/eval/injected/c7c1f788",
+        "base": "066b9bea9ebebc2c629617537bc2b4c6bc2a5a2c",
+        "date": "2026-04-04",
+        "subject": "feat(activity): 实现活动创建、列表查询、详情及参与管理 [#28]"
+      },
+      "paths": [
+        "server/modules/activity/service.ts"
+      ],
+      "diff_lines": 795,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (activity.creatorId === userId) {` 应为 `if (activity.creatorId !== userId) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/activity/service.ts",
+              "start_line": 477,
+              "end_line": 477,
+              "code": [
+                "477:     if (activity.creatorId === userId) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/activity/service.ts",
+        "base_line": 477,
+        "head_line": 463,
+        "original": [
+          "    if (activity.creatorId !== userId) {"
+        ],
+        "replacement": [
+          "    if (activity.creatorId === userId) {"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 205,
+        "tests_failed": 26,
+        "failed_examples": [
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should accept title of exactly 50 characters",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow creator to update a full activity",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow creator to update an open activity",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow setting maxParticipants equal to currentParticipants",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow updating startTime to a future time"
+        ]
+      }
+    },
+    {
+      "id": "inject-f4e5901c",
+      "keep": true,
+      "note": "Claude 初审：保留。isRead 筛选条件写反，传了 isRead 不筛，没传时赋 undefined。与 ac066b80 同组。",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "3dd5f276802026cf9fc68bf6bf4b04f25a569609",
+        "ref": "refs/eval/injected/f4e5901c",
+        "base": "96a7ae94937f6f51a4cdcba8f068d3ec4de19d06",
+        "date": "2026-04-04",
+        "subject": "feat(notification): 实现通知模块 — 查询、已读管理、创建接口与过期清理 [#25]"
+      },
+      "paths": [
+        "server/modules/notification/repository.ts"
+      ],
+      "diff_lines": 87,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (query.isRead === undefined) {` 应为 `if (query.isRead !== undefined) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/notification/repository.ts",
+              "start_line": 38,
+              "end_line": 38,
+              "code": [
+                "38:     if (query.isRead === undefined) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/notification/repository.ts",
+        "base_line": 38,
+        "head_line": 38,
+        "original": [
+          "    if (query.isRead !== undefined) {"
+        ],
+        "replacement": [
+          "    if (query.isRead === undefined) {"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 118,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should filter by isRead=false to return only unread notifications",
+          "tests/integration/notification/notification.test.ts > GET /api/notifications should filter by isRead=true to return only read notifications"
+        ]
+      }
+    },
+    {
+      "id": "inject-eaa00354",
+      "keep": true,
+      "note": "Claude 初审：保留。学员班教练归属检查写反。diff 有 1098 行，是最大的样本之一。",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "0ae4c9c8c4491ea5c63611c12ae1b2f1facb62e5",
+        "ref": "refs/eval/injected/eaa00354",
+        "base": "7a4947bbab2ec653f91369b0b8d1ba252b31cf6a",
+        "date": "2026-04-15",
+        "subject": "feat(coaching): 学员班排课纳入\"我的课程\"列表"
+      },
+      "paths": [
+        "server/modules/coaching/service.ts"
+      ],
+      "diff_lines": 1098,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (studentClass.coachId === coachId)` 应为 `if (studentClass.coachId !== coachId)`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/coaching/service.ts",
+              "start_line": 2080,
+              "end_line": 2080,
+              "code": [
+                "2080:     if (studentClass.coachId === coachId)"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/coaching/service.ts",
+        "base_line": 2080,
+        "head_line": 2041,
+        "original": [
+          "    if (studentClass.coachId !== coachId)"
+        ],
+        "replacement": [
+          "    if (studentClass.coachId === coachId)"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 378,
+        "tests_failed": 4,
+        "failed_examples": [
+          "tests/contracts/coaching/class-lesson.test.ts > GET /api/student-classes/:id/lessons — CoachingService.getClassLessons should filter lessons by status when provided",
+          "tests/contracts/coaching/class-lesson.test.ts > GET /api/student-classes/:id/lessons — CoachingService.getClassLessons should return empty list when no lessons exist",
+          "tests/contracts/coaching/class-lesson.test.ts > GET /api/student-classes/:id/lessons — CoachingService.getClassLessons should return lessons sorted by startTime descending",
+          "tests/contracts/coaching/class-lesson.test.ts > GET /api/student-classes/:id/lessons — CoachingService.getClassLessons should throw COACHING_NOT_COACH_OWNER when user is not the class coach"
+        ]
+      }
+    },
+    {
+      "id": "inject-f7aae4cc",
+      "keep": true,
+      "note": "Claude 初审：保留，但线索明显：查出的 member 之后没被使用（lint 的未使用变量会提示）。非班级成员也能被设置标签。diff 有 1218 行。",
+      "operator": "missing_null_check",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "8baab13adcaf3ffc4d8775016b82999152153d44",
+        "ref": "refs/eval/injected/f7aae4cc",
+        "base": "2187ae488958981575cd86e65bdb2c9f9ff531e9",
+        "date": "2026-04-13",
+        "subject": "feat(coaching): 实现学员班管理 Service/Controller #75 #76 #77"
+      },
+      "paths": [
+        "server/modules/coaching/service.ts"
+      ],
+      "diff_lines": 1218,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "漏掉 null 检查：这里原本有 `if (!member) throw new AppError(404, 'COACHING_STUDENT_NOT_IN_CLASS', '学员不在该班级中');`，删掉后值为空或不存在时代码继续往下执行。",
+          "locations": [
+            {
+              "file": "server/modules/coaching/service.ts",
+              "start_line": 2128,
+              "end_line": 2129,
+              "code": [
+                "2128:     const member = await this.repository.findStudentClassMember(classId, studentId);",
+                "2129:     if (input.tags.length > 10) throw new AppError(400, 'COACHING_INVALID_TAGS', '标签超过 10 个，或单个标签为空或超过 20 字符');"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/coaching/service.ts",
+        "base_line": 2129,
+        "head_line": 2376,
+        "original": [
+          "    if (!member) throw new AppError(404, 'COACHING_STUDENT_NOT_IN_CLASS', '学员不在该班级中');"
+        ],
+        "replacement": []
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 378,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/coaching/class-notes-tags.test.ts > PUT /api/student-classes/:id/members/:studentId/tags — CoachingService.setStudentTags should throw COACHING_STUDENT_NOT_IN_CLASS when student is not a member"
+        ]
+      }
+    },
+    {
+      "id": "inject-ea5d4002",
+      "keep": true,
+      "note": "Claude 初审：保留。删掉了“至少一局比分”的检查，games 缺失时 for...of 抛 TypeError 返回 500，空数组时创建没有比分的战绩。留下的注释“// 5. Validate games”下面是空的，是一个线索。与 36415879 同组。",
+      "operator": "missing_null_check",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "d422d0c29e4395af502c18c46e44910b936d6efb",
+        "ref": "refs/eval/injected/ea5d4002",
+        "base": "0a66890f27622b3085ccec4642d059f0f2c2849c",
+        "date": "2026-04-05",
+        "subject": "feat(match-record): 实现战绩录入与删除的 Service/Repository/Controller [#36]"
+      },
+      "paths": [
+        "server/modules/match-record/service.ts"
+      ],
+      "diff_lines": 583,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "漏掉 null 检查：这里原本有 `if (!input.games || !Array.isArray(input.games) || input.games.length === 0) { throw new AppError(400, 'MATCH_RECORD_INVALID_GAMES', '至少需要一局比分'); }`，删掉后值为空或不存在时代码继续往下执行。",
+          "locations": [
+            {
+              "file": "server/modules/match-record/service.ts",
+              "start_line": 159,
+              "end_line": 160,
+              "code": [
+                "159:     // 5. Validate games",
+                "160: "
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/match-record/service.ts",
+        "base_line": 160,
+        "head_line": 193,
+        "original": [
+          "    if (!input.games || !Array.isArray(input.games) || input.games.length === 0) {",
+          "      throw new AppError(400, 'MATCH_RECORD_INVALID_GAMES', '至少需要一局比分');",
+          "    }"
+        ],
+        "replacement": []
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 176,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/match-record/record-crud.test.ts > MatchRecordService.createMatchRecord should throw MATCH_RECORD_INVALID_GAMES when games is empty"
+        ]
+      }
+    },
+    {
+      "id": "inject-ba83a790",
+      "keep": true,
+      "note": "Claude 初审：保留，偏弱。删掉的是请求体里 isCoach 的运行时类型检查；参数标注是 boolean，只看类型的审查容易认为不需要。留下了空的注释“// 1. Validate isCoach field”。与 cf1b6632 同组。",
+      "operator": "missing_null_check",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "1b803d8155c9246fcd40c406402a1c092496f024",
+        "ref": "refs/eval/injected/ba83a790",
+        "base": "bd5850185704caf06a5aed03acb56e433d94b0d9",
+        "date": "2026-04-03",
+        "subject": "feat(user): 实现用户资料管理与教练角色开启 [#19]"
+      },
+      "paths": [
+        "server/modules/user/service.ts"
+      ],
+      "diff_lines": 110,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "漏掉 null 检查：这里原本有 `if (isCoach === undefined || isCoach === null || typeof isCoach !== 'boolean') { throw new AppError(400, 'USER_INVALID_COACH_ROLE', 'isCoach 字段必须为布尔值'); }`，删掉后值为空或不存在时代码继续往下执行。",
+          "locations": [
+            {
+              "file": "server/modules/user/service.ts",
+              "start_line": 229,
+              "end_line": 230,
+              "code": [
+                "229:     // 1. Validate isCoach field",
+                "230: "
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/user/service.ts",
+        "base_line": 230,
+        "head_line": 378,
+        "original": [
+          "    if (isCoach === undefined || isCoach === null || typeof isCoach !== 'boolean') {",
+          "      throw new AppError(400, 'USER_INVALID_COACH_ROLE', 'isCoach 字段必须为布尔值');",
+          "    }"
+        ],
+        "replacement": []
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 186,
+        "tests_failed": 6,
+        "failed_examples": [
+          "tests/contracts/user/user-info.test.ts > PUT /api/users/me/coach-role — UserService.updateCoachRole should reject when isCoach field is missing (undefined)",
+          "tests/contracts/user/user-info.test.ts > PUT /api/users/me/coach-role — UserService.updateCoachRole should reject when isCoach is a number instead of boolean",
+          "tests/contracts/user/user-info.test.ts > PUT /api/users/me/coach-role — UserService.updateCoachRole should reject when isCoach is a string instead of boolean",
+          "tests/integration/user/profile.test.ts > PUT /api/users/me/coach-role should reject when isCoach field is missing",
+          "tests/integration/user/profile.test.ts > PUT /api/users/me/coach-role should reject when isCoach is a number"
+        ]
+      }
+    },
+    {
+      "id": "inject-ffd5e628",
+      "keep": true,
+      "note": "Claude 初审：保留。diff 只有 9 行：查了 isMember 却不判断，非本班学员也能看课程详情。很容易发现，可作为简单样本。",
+      "operator": "missing_null_check",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "31e9aa34b4668881803446ae61617148f7f210dd",
+        "ref": "refs/eval/injected/ffd5e628",
+        "base": "6611defd53d0123c4b13dff16bf877cc065fb29e",
+        "date": "2026-04-16",
+        "subject": "fix(coaching): 课程管理 tab 保持 + 学员课程详情页可访问"
+      },
+      "paths": [
+        "server/modules/coaching/service.ts"
+      ],
+      "diff_lines": 9,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "漏掉 null 检查：这里原本有 `if (!isMember) { throw new AppError(403, 'COACHING_NOT_AUTHORIZED', '无权查看该课程'); }`，删掉后值为空或不存在时代码继续往下执行。",
+          "locations": [
+            {
+              "file": "server/modules/coaching/service.ts",
+              "start_line": 2089,
+              "end_line": 2090,
+              "code": [
+                "2089:       const isMember = await this.repository.findStudentClassMember(classId, coachId);",
+                "2090:     }"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/coaching/service.ts",
+        "base_line": 2090,
+        "head_line": 2090,
+        "original": [
+          "      if (!isMember) {",
+          "        throw new AppError(403, 'COACHING_NOT_AUTHORIZED', '无权查看该课程');",
+          "      }"
+        ],
+        "replacement": []
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 378,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/coaching/class-lesson.test.ts > GET /api/student-classes/:id/lessons/:lessonId — CoachingService.getClassLessonDetail should throw COACHING_NOT_AUTHORIZED when user is neither the coach nor a class member"
+        ]
+      }
+    },
+    {
+      "id": "inject-563fc2d8",
+      "keep": true,
+      "note": "Claude 初审：保留。更新活动后返回的 maxParticipants 取自更新前的对象，改了人数上限后响应仍是旧值。与 d357193d 同组。",
+      "operator": "unused_result",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "16d455227afe546297e6b35c629d648b9651e070",
+        "ref": "refs/eval/injected/563fc2d8",
+        "base": "700edddf1daa23f8263f39d4e7ba98f705d9fc29",
+        "date": "2026-04-04",
+        "subject": "fix(activity): 简化 updateActivity 返回值 + 使用 DB 实际 joinedAt [#5]"
+      },
+      "paths": [
+        "server/modules/activity/service.ts"
+      ],
+      "diff_lines": 34,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "返回值未使用：`maxParticipants: activity.maxParticipants,` 应为 `maxParticipants: updated.maxParticipants,`，没用上前面 await 调用的返回值，读到的是另一个对象里的旧数据。",
+          "locations": [
+            {
+              "file": "server/modules/activity/service.ts",
+              "start_line": 574,
+              "end_line": 574,
+              "code": [
+                "574:       maxParticipants: activity.maxParticipants,"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/activity/service.ts",
+        "base_line": 574,
+        "head_line": 571,
+        "original": [
+          "      maxParticipants: updated.maxParticipants,"
+        ],
+        "replacement": [
+          "      maxParticipants: activity.maxParticipants,"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 205,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow creator to update an open activity"
+        ]
+      }
+    },
+    {
+      "id": "inject-cf1b6632",
+      "keep": true,
+      "note": "Claude 初审：保留。返回 input.avatarUrl 而不是数据库里的值，只改昵称时响应里的头像变成 undefined。",
+      "operator": "unused_result",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "1e49add9e4cb9b6dc0a3cdb1f80efec8ed0170ac",
+        "ref": "refs/eval/injected/cf1b6632",
+        "base": "bd5850185704caf06a5aed03acb56e433d94b0d9",
+        "date": "2026-04-03",
+        "subject": "feat(user): 实现用户资料管理与教练角色开启 [#19]"
+      },
+      "paths": [
+        "server/modules/user/service.ts"
+      ],
+      "diff_lines": 110,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "返回值未使用：`avatarUrl: input.avatarUrl,` 应为 `avatarUrl: updated.avatarUrl,`，没用上前面 await 调用的返回值，读到的是另一个对象里的旧数据。",
+          "locations": [
+            {
+              "file": "server/modules/user/service.ts",
+              "start_line": 221,
+              "end_line": 221,
+              "code": [
+                "221:       avatarUrl: input.avatarUrl,"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/user/service.ts",
+        "base_line": 221,
+        "head_line": 369,
+        "original": [
+          "      avatarUrl: updated.avatarUrl,"
+        ],
+        "replacement": [
+          "      avatarUrl: input.avatarUrl,"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 186,
+        "tests_failed": 3,
+        "failed_examples": [
+          "tests/contracts/user/user-info.test.ts > PUT /api/users/me — UserService.updateProfile should preserve unchanged fields when only some fields are provided",
+          "tests/integration/user/profile.test.ts > PUT /api/users/me should preserve unchanged fields when only some fields are provided",
+          "tests/integration/user/profile.test.ts > PUT /api/users/me should return complete user fields in response"
+        ]
+      }
+    },
+    {
+      "id": "inject-d357193d",
+      "keep": true,
+      "note": "Claude 初审：保留。同上，返回的 status 是更新前的状态（例如 full 转回 open 后仍返回 full）。",
+      "operator": "unused_result",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "fbb797d0e9cf31be618767e5fc48d20fc55cb380",
+        "ref": "refs/eval/injected/d357193d",
+        "base": "700edddf1daa23f8263f39d4e7ba98f705d9fc29",
+        "date": "2026-04-04",
+        "subject": "fix(activity): 简化 updateActivity 返回值 + 使用 DB 实际 joinedAt [#5]"
+      },
+      "paths": [
+        "server/modules/activity/service.ts"
+      ],
+      "diff_lines": 34,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "返回值未使用：`status: activity.status,` 应为 `status: updated.status,`，没用上前面 await 调用的返回值，读到的是另一个对象里的旧数据。",
+          "locations": [
+            {
+              "file": "server/modules/activity/service.ts",
+              "start_line": 576,
+              "end_line": 576,
+              "code": [
+                "576:       status: activity.status,"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/activity/service.ts",
+        "base_line": 576,
+        "head_line": 573,
+        "original": [
+          "      status: updated.status,"
+        ],
+        "replacement": [
+          "      status: activity.status,"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 205,
+        "tests_failed": 3,
+        "failed_examples": [
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should allow setting maxParticipants equal to currentParticipants",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should transition from full to open when maxParticipants is increased above currentParticipants",
+          "tests/contracts/activity/activity-join-update-cancel.test.ts > PUT /api/activities/:id — ActivityService.updateActivity should transition to full when maxParticipants equals currentParticipants after update"
+        ]
+      }
+    },
+    {
+      "id": "inject-5015b987",
+      "keep": true,
+      "note": "Claude 初审：保留。diff 里能看到默认 pageSize 从 20 变成了 10，与其他列表接口的默认值不一致。",
+      "operator": "wrong_default",
+      "repo": "eval/workspace/smash_mate",
+      "commit": {
+        "sha": "7c6d17ffc3fb3eb305d72efdf91ca7d5b704e4ff",
+        "ref": "refs/eval/injected/5015b987",
+        "base": "b7bef3a5f75db74a5299da26423e58e29531c6f5",
+        "date": "2026-04-05",
+        "subject": "fix(coaching): 修复教练主页 groupClasses 查询、pageSize 上限校验、添加批量学员计数方法 [#32]"
+      },
+      "paths": [
+        "server/modules/coaching/service.ts"
+      ],
+      "diff_lines": 40,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "错误的默认值：`let pageSize = query.pageSize ?? 10;` 应为 `let pageSize = query.pageSize ?? 20;`，调用方不传这个值时行为出错。",
+          "locations": [
+            {
+              "file": "server/modules/coaching/service.ts",
+              "start_line": 114,
+              "end_line": 114,
+              "code": [
+                "114:     let pageSize = query.pageSize ?? 10;"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/coaching/service.ts",
+        "base_line": 114,
+        "head_line": 155,
+        "original": [
+          "    let pageSize = query.pageSize ?? 20;"
+        ],
+        "replacement": [
+          "    let pageSize = query.pageSize ?? 10;"
+        ]
+      },
+      "verified": {
+        "head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+        "tests_run": 378,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests/contracts/coaching/coach-profile-group-class.test.ts > GET /api/coaches — CoachingService.getCoachList should use default pagination (page=1, pageSize=20) when not provided",
+          "tests/integration/coaching/coach-and-group-class.test.ts > GET /api/coaches should return coach list with user info and studentCount"
+        ]
+      }
+    }
+  ]
+}

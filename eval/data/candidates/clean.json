@@ -1,0 +1,453 @@
+{
+  "repo_head": "9643b2efe610e6f4b7873d64c6da1163312c1afa",
+  "generated": "2026-12-07",
+  "instructions": "把要用的候选改成 \"keep\": true。days_observed 是之后还有多少天的历史，越短标注越弱；files_fixed_later 是之后被修复提交改过的文件（改的不是这个提交的行）。改完运行 python -m eval.build_dataset --repo <repo> --finalize。",
+  "candidates": [
+    {
+      "id": "clean-71b0446",
+      "keep": false,
+      "note": "Claude 初审：不用。只有 3 行：把 /login 的占位组件换成 LoginPage，没有可审的逻辑；这几行后来也被懒加载重构整体替换了。",
+      "commit": {
+        "sha": "71b044684cc198a5169a178bf9ce1392e1fde57b",
+        "date": "2026-04-06",
+        "subject": "feat(web-app/auth): 将 LoginPage 注册到路由 [#41]"
+      },
+      "paths": [
+        "web/routes.tsx"
+      ],
+      "diff_lines": 3,
+      "days_observed": 21,
+      "files_fixed_later": [
+        "web/routes.tsx"
+      ]
+    },
+    {
+      "id": "clean-f753763",
+      "keep": true,
+      "note": "Claude 初审：保留。路由改成 React.lazy 懒加载，属于机械重构。核对过：改前改后路由表完全相同，18 个 lazy 引用的导出名都对。审查可能会提“缺少 ErrorBoundary，chunk 加载失败会白屏”或“Suspense 包在布局外面”，这些是健壮性或体验问题，不是正确性 bug。",
+      "commit": {
+        "sha": "f753763a3a25ce03ecdf44213dbfebbff1cbfd16",
+        "date": "2026-04-08",
+        "subject": "refactor(web-app): 添加 React.lazy 路由级代码分割 [#58]"
+      },
+      "paths": [
+        "web/routes.tsx"
+      ],
+      "diff_lines": 196,
+      "days_observed": 19,
+      "files_fixed_later": [
+        "web/routes.tsx"
+      ]
+    },
+    {
+      "id": "clean-c579254",
+      "keep": true,
+      "note": "Claude 初审：保留。新增 /logout 页面，清除登录态后跳转登录页，Navigate 和 useEffect 的先后顺序没问题。已知的边界：退出时没有清 react-query 缓存，但这是现有退出流程（设置页）的通病，不是这个提交引入的。",
+      "commit": {
+        "sha": "c579254529cef02f1ce060a570dcf16b335b8039",
+        "date": "2026-04-09",
+        "subject": "feat(web): add logout page to clear auth state"
+      },
+      "paths": [
+        "web/features/auth/pages/LogoutPage.tsx",
+        "web/routes.tsx"
+      ],
+      "diff_lines": 19,
+      "days_observed": 18,
+      "files_fixed_later": [
+        "web/routes.tsx"
+      ]
+    },
+    {
+      "id": "clean-4badd59",
+      "keep": false,
+      "note": "Claude 初审：不用，有争议。DEV_VERIFICATION_CODE 一旦在生产环境配置，任何人都能用它登录任意手机号，代码里没有 NODE_ENV 限制（到 HEAD 也没有）。审查报出来算不算误报很难判定，放在 clean 里会给人工判定添噪声。",
+      "commit": {
+        "sha": "4badd595633cec28418b93a3e51b2f729be8e30a",
+        "date": "2026-04-09",
+        "subject": "feat(auth): 支持开发环境默认验证码 DEV_VERIFICATION_CODE"
+      },
+      "paths": [
+        "server/infra/config.ts",
+        "server/modules/user/service.ts"
+      ],
+      "diff_lines": 46,
+      "days_observed": 18,
+      "files_fixed_later": [
+        "server/modules/user/service.ts"
+      ]
+    },
+    {
+      "id": "clean-83132dc",
+      "keep": false,
+      "note": "Claude 初审：不用，有真实 bug。新增的 /api/admin/users 只有 authMiddleware，没有管理员校验，普通用户能拉到所有人未脱敏的手机号；后来 a32642e 补上了 adminAuthMiddleware。扫描没排除它，是因为修复是纯插入行，blame -M 把相邻那行 authMiddleware 追到了更早的 24006a7。",
+      "commit": {
+        "sha": "83132dce3082508628e7c622768ac5ab387ea7d8",
+        "date": "2026-04-09",
+        "subject": "feat: 管理员用户列表显示完整手机号，新增 /api/admin/users 接口"
+      },
+      "paths": [
+        "admin/features/user-management/api/user-management-api.ts",
+        "server/modules/user/controller.ts",
+        "server/modules/user/service.ts"
+      ],
+      "diff_lines": 29,
+      "days_observed": 18,
+      "files_fixed_later": [
+        "server/modules/user/controller.ts",
+        "server/modules/user/service.ts"
+      ]
+    },
+    {
+      "id": "clean-0454749",
+      "keep": true,
+      "note": "Claude 初审：保留。match-record 支持 private_lesson_v2 来源。v2 对手不限参与者是 PRD 规定的；getPrivateLessonV2ById 在 coaching 里有实现。后来 eecacbf 改这几行是因为模型合并，不是修 bug。",
+      "commit": {
+        "sha": "04547490a9ccda91cd41e4c83db3767d4c88b9dd",
+        "date": "2026-04-13",
+        "subject": "feat(coaching): 实现固定私教学员管理 Service/Controller #83 #84"
+      },
+      "paths": [
+        "server/modules/match-record/service.ts",
+        "server/modules/match-record/types.ts"
+      ],
+      "diff_lines": 58,
+      "days_observed": 14,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-06467b2",
+      "keep": true,
+      "note": "Claude 初审：保留。去掉注册页的“我是教练”勾选框，登录请求不再带 isCoach，删得干净。后来 d45026f 改过 LoginPage，但改的是 1c8bd68 删掉的重定向，与本提交无关。",
+      "commit": {
+        "sha": "06467b284c3451cf5dc63c5d6e085ea6b8aa12dd",
+        "date": "2026-04-15",
+        "subject": "refactor(auth): 去掉注册页\"我是教练\"勾选框"
+      },
+      "paths": [
+        "web/features/auth/pages/LoginPage.tsx"
+      ],
+      "diff_lines": 22,
+      "days_observed": 12,
+      "files_fixed_later": [
+        "web/features/auth/pages/LoginPage.tsx"
+      ]
+    },
+    {
+      "id": "clean-568e6ac",
+      "keep": false,
+      "note": "Claude 初审：不用，有至今没修的 bug。删掉了旧的 POST /api/private-lessons/book，但 web 的 PrivateLessonBookingPage（useBookPrivateLesson → coaching-api.ts:441）到 HEAD 还在调这个地址，私教预约会 404。",
+      "commit": {
+        "sha": "568e6ac0bba563e66e0d8ccfa9b67543ffc3ab81",
+        "date": "2026-04-15",
+        "subject": "refactor(coaching): controller 路由切换 + scheduler 入库分支补齐"
+      },
+      "paths": [
+        "server/modules/coaching/controller.ts",
+        "server/modules/coaching/repository.ts",
+        "server/modules/coaching/service.ts"
+      ],
+      "diff_lines": 284,
+      "days_observed": 12,
+      "files_fixed_later": [
+        "server/modules/coaching/service.ts"
+      ]
+    },
+    {
+      "id": "clean-dd60428",
+      "keep": true,
+      "note": "Claude 初审：保留。教练模式下切换底部导航、根路由跳转和顶栏规则，/my-students 路由已存在。后来的几个 fix（d8d4f7b、2f4bcf4、6611def）改的是样式和新增路由，不是这个提交的逻辑。",
+      "commit": {
+        "sha": "dd6042860bef526bf070036ed32a965c45fd5465",
+        "date": "2026-04-16",
+        "subject": "feat(coaching): 教练模式下切换底部导航和页面布局"
+      },
+      "paths": [
+        "web/routes.tsx",
+        "web/shared/components/AppLayout.tsx",
+        "web/shared/components/BottomTabBar.tsx"
+      ],
+      "diff_lines": 55,
+      "days_observed": 11,
+      "files_fixed_later": [
+        "web/routes.tsx",
+        "web/shared/components/AppLayout.tsx",
+        "web/shared/components/BottomTabBar.tsx"
+      ]
+    },
+    {
+      "id": "clean-eea57ca",
+      "keep": true,
+      "note": "Claude 初审：保留。auth-store 新增 coachMode（持久化到 localStorage），设置页加开关，退出时清除。边界：开关只对 isCoach 用户显示，如果教练资格被取消，用户会一直留在教练模式，直到退出登录。这一点可以算作需求问题。",
+      "commit": {
+        "sha": "eea57ca443fd663f3ecd45d8a38e66d4c82a39af",
+        "date": "2026-04-16",
+        "subject": "feat(coaching): 教练模式 — store 状态、设置开关、我的页面精简"
+      },
+      "paths": [
+        "web/features/profile/components/quick-link-list.tsx",
+        "web/features/profile/pages/SettingsPage.tsx",
+        "web/features/profile/pages/UserProfilePage.tsx",
+        "web/stores/auth-store.ts"
+      ],
+      "diff_lines": 67,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-094bb08",
+      "keep": true,
+      "note": "Claude 初审：保留。新增修改学员来源的接口和弹窗；服务端校验了来源取值和学员归属。前端去掉了对下划线写法（private_lesson 等）的兼容，但服务端写入的都是连字符写法，不影响。",
+      "commit": {
+        "sha": "094bb08eaf2a0a77462f8f3ed88a92e81f577f8a",
+        "date": "2026-04-16",
+        "subject": "feat(coaching): 支持修改学员来源"
+      },
+      "paths": [
+        "server/modules/coaching/controller.ts",
+        "server/modules/coaching/repository.ts",
+        "server/modules/coaching/service.ts",
+        "web/features/coaching/api/coach-student-api.ts",
+        "web/features/coaching/pages/CoachStudentDetailPage.tsx"
+      ],
+      "diff_lines": 157,
+      "days_observed": 11,
+      "files_fixed_later": [
+        "server/modules/coaching/service.ts",
+        "web/features/coaching/pages/CoachStudentDetailPage.tsx"
+      ]
+    },
+    {
+      "id": "clean-1526ebd",
+      "keep": true,
+      "note": "Claude 初审：保留。上传头像时按 PUBLIC_URL 拼完整地址，没有配置时退回相对路径。PUBLIC_URL 以 / 结尾会出现双斜杠，属于配置约定，不算 bug。",
+      "commit": {
+        "sha": "1526ebdef5e3365df2dbd9b2162e0b6398c84db5",
+        "date": "2026-04-16",
+        "subject": "feat(upload): 支持返回完整域名的静态资源 URL #121"
+      },
+      "paths": [
+        "server/infra/config.ts",
+        "server/modules/upload/controller.ts"
+      ],
+      "diff_lines": 5,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-8448b0b",
+      "keep": false,
+      "note": "Claude 初审：不用。Taro 小程序脚手架：QueryClient 配置加一个占位首页，没有逻辑。",
+      "commit": {
+        "sha": "8448b0b9a42753143076a06c502a399403283e03",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 初始化 Taro 小程序项目脚手架 #100"
+      },
+      "paths": [
+        "mini/src/app.tsx",
+        "mini/src/pages/index/index.tsx"
+      ],
+      "diff_lines": 34,
+      "days_observed": 11,
+      "files_fixed_later": [
+        "mini/src/app.tsx"
+      ]
+    },
+    {
+      "id": "clean-4ed4b15",
+      "keep": true,
+      "note": "Claude 初审：保留。小程序 auth store 和登录守卫。小问题：clearAuth 不清 coachMode（web 版会清），但小程序到 HEAD 都没用到 coachMode，没有实际影响；审查报出来可判为误报或轻微问题。",
+      "commit": {
+        "sha": "4ed4b156d8a671861216b8a7b9c98e7b6be34fda",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现 Auth Store 和登录态管理 #102"
+      },
+      "paths": [
+        "mini/src/hooks/use-login-check.ts",
+        "mini/src/stores/auth-store.ts"
+      ],
+      "diff_lines": 74,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-d790031",
+      "keep": true,
+      "note": "Claude 初审：保留。小程序验证码登录页，接口路径和返回结构与服务端一致，倒计时的定时器在卸载时清理。后来 5783ea1 改的是 client.ts 和微信登录（809af6f 加的），不是这个提交的行。注意：client.ts 读错误信息的方式和服务端格式对不上（见总结），toast 会一直显示“请求失败”，但那不在这个 diff 里。",
+      "commit": {
+        "sha": "d7900310e202cae23a32b78de144fccb52736329",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现登录页 #103"
+      },
+      "paths": [
+        "mini/src/apis/auth.ts",
+        "mini/src/pages/login/index.tsx"
+      ],
+      "diff_lines": 215,
+      "days_observed": 11,
+      "files_fixed_later": [
+        "mini/src/apis/auth.ts",
+        "mini/src/pages/login/index.tsx"
+      ]
+    },
+    {
+      "id": "clean-3c528d0",
+      "keep": false,
+      "note": "Claude 初审：不用，有至今没修的 bug。上拉加载只把 page 加 1，coaches 直接取当前页的 items，列表会被换成下一页而不是追加；下拉刷新时 setPage(1) 后马上 refetch，刷新的还是旧的 page。",
+      "commit": {
+        "sha": "3c528d06bf5beb26e60126252a40978e008f7c1e",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现教练列表页 #110"
+      },
+      "paths": [
+        "mini/src/apis/coaching.ts",
+        "mini/src/pages/coach-list/index.tsx"
+      ],
+      "diff_lines": 206,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-e57ebef",
+      "keep": false,
+      "note": "Claude 初审：不用，有至今没修的 bug。页面用 activity.isParticipant 决定按钮，但服务端详情接口不返回这个字段，已参加的人仍然看到“我要参加”，也看不到“退出活动”；参与者字段是 userId 而不是 id；creator 可能为 null 却直接取 .id。",
+      "commit": {
+        "sha": "e57ebef6af517b685447525fd066c57ffd707ced",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现活动详情页 #105"
+      },
+      "paths": [
+        "mini/src/apis/activity.ts",
+        "mini/src/pages/activity-detail/index.tsx"
+      ],
+      "diff_lines": 374,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-4ad55b9",
+      "keep": true,
+      "note": "Claude 初审：保留。三个页面加 useShareAppMessage，分享路径对应的页面都在 app.config 里注册了。回调里引用了后面才声明的 activity/coach/userInfo，但只在分享时调用，运行时没问题。",
+      "commit": {
+        "sha": "4ad55b90ca57d5bfec4767143d48f301f144056f",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 为关键页面添加分享功能 #118"
+      },
+      "paths": [
+        "mini/src/pages/activity-detail/index.tsx",
+        "mini/src/pages/coach-detail/index.tsx",
+        "mini/src/pages/profile/index.tsx"
+      ],
+      "diff_lines": 21,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-2d43b23",
+      "keep": false,
+      "note": "Claude 初审：不用，有问题。页面按“空闲时段谁都能看、选场馆后预约”来写，但服务端 getPrivateLessonDetail 只允许教练和学员本人查看，其他人会 403；唯一能看到空闲时段的是教练本人，页面却给他显示“预约”按钮。目前小程序只从通知进入这个页面，影响有限，但审查指出来算有效问题。",
+      "commit": {
+        "sha": "2d43b238c5ff7786bb9e18ac86e731cef1da82be",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现私教详情页 #113"
+      },
+      "paths": [
+        "mini/src/pages/private-lesson-detail/index.tsx"
+      ],
+      "diff_lines": 371,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-14cae1e",
+      "keep": false,
+      "note": "Claude 初审：不用，有至今没修的 bug。服务端返回的 winRate 已经是百分数（Math.round(x*1000)/10，例如 66.7），页面又乘了 100，显示成 6670%。web 端直接显示 winRate%。小程序的 profile 和 user-profile 页也有同样问题。",
+      "commit": {
+        "sha": "14cae1e798f32c7c701df0baf86051f6f5adcf1e",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现战绩历史页 #116"
+      },
+      "paths": [
+        "mini/src/apis/match-record.ts",
+        "mini/src/pages/match-record-list/index.tsx",
+        "mini/src/pages/profile/index.tsx"
+      ],
+      "diff_lines": 367,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-ca68f4a",
+      "keep": true,
+      "note": "Claude 初审：保留。小程序评价教练：提交字段和服务端 CreateReviewInput 一致，按钮只在已报名且已结束（或私教学员且已结束）时出现。没有“已评价”状态，重复评价靠服务端拒绝，算体验问题。",
+      "commit": {
+        "sha": "ca68f4a5565b9788c0e73b0b49e3ccd7a21cf389",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 实现教练评价功能 #117"
+      },
+      "paths": [
+        "mini/src/apis/review.ts",
+        "mini/src/pages/group-class-detail/index.tsx",
+        "mini/src/pages/private-lesson-detail/index.tsx",
+        "mini/src/shared/ReviewModal.tsx"
+      ],
+      "diff_lines": 217,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-5eb0ac8",
+      "keep": false,
+      "note": "Claude 初审：不用，疑似有 bug，请你确认。requestSubscribeMessage 是在 await 网络请求之后调用的，微信要求它在用户点击的同步上下文里调用，否则会报“can only be invoked by user TAP gesture”，订阅弹窗不会出现。目前模板 ID 全是空串，函数直接返回，所以现在是空操作。",
+      "commit": {
+        "sha": "5eb0ac8a3541f0a4e897df9fd4a917c5e16d59da",
+        "date": "2026-04-16",
+        "subject": "feat(mini): 在关键操作后引导订阅微信消息 #119"
+      },
+      "paths": [
+        "mini/src/pages/activity-detail/index.tsx",
+        "mini/src/pages/group-class-detail/index.tsx",
+        "mini/src/pages/private-lesson-detail/index.tsx",
+        "mini/src/utils/subscribe.ts"
+      ],
+      "diff_lines": 34,
+      "days_observed": 11,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-93112b5",
+      "keep": true,
+      "note": "Claude 初审：保留。audit 模块的基础层：repository、service（失败只记日志）和类型，没找到正确性问题。findByUser/findByAction 没校验 page>=1，但目前没有调用方。",
+      "commit": {
+        "sha": "93112b52ffbc5e7f321ff582179bd0b6a153cb5d",
+        "date": "2026-04-17",
+        "subject": "feat(audit): 新增 OperationLog 表和 audit 模块基础能力 [#122]"
+      },
+      "paths": [
+        "server/modules/audit/index.ts",
+        "server/modules/audit/repository.ts",
+        "server/modules/audit/service.ts",
+        "server/modules/audit/types.ts"
+      ],
+      "diff_lines": 183,
+      "days_observed": 10,
+      "files_fixed_later": []
+    },
+    {
+      "id": "clean-16b32e2",
+      "keep": false,
+      "note": "Claude 初审：不用，疑似有 bug。服务端按 startTime 倒序分页（默认每页 20 条），前端拿到第一页后才过滤掉空闲时段。教练添加的未来空闲时段一多，已预约的课会被挤出第一页，课程管理里就看不到。",
+      "commit": {
+        "sha": "16b32e29bf296f68dbb7afe0cd42e6baa32aa388",
+        "date": "2026-04-18",
+        "subject": "feat(coaching): 课程管理私教课只展示已预约的，过滤空闲时段"
+      },
+      "paths": [
+        "web/features/coaching/pages/MyCourseManagementPage.tsx"
+      ],
+      "diff_lines": 6,
+      "days_observed": 9,
+      "files_fixed_later": []
+    }
+  ]
+}

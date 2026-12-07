@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from conftest import FakeLLM, git, tool_turn
+from eval import run as er
+from review_agent.llm import LLMError
+from review_agent.prompts import REVIEWER_SYSTEM, VERIFIER_SYSTEM
+
+
+def _sample(sid: str, dataset: str, commit: str, bugs: list[dict], **extra) -> dict:
+    return {"id": sid, "dataset": dataset, "split": "train", "commit": commit, "date": "2026-04-01",
+            "subject": "s", "diff_lines": 10, "paths": ["src/calc.ts"], "bugs": bugs, **extra}
+
+
+def _bug(bid: str, start: int, end: int, description: str, **extra) -> dict:
+    return {"id": bid, "category": "logic", "description": description,
+            "locations": [{"file": "src/calc.ts", "start_line": start, "end_line": end, "code": [f"{start}: ..."]}],
+            **extra}
+
+
+@pytest.fixture
+def data(repo: Path, tmp_path: Path) -> Path:
+    """history and injected samples on the buggy commit, a clean sample on the first commit."""
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", str(repo), str(clone))
+    head, first = git(repo, "rev-parse", "HEAD").strip(), git(repo, "rev-parse", "HEAD~1").strip()
+    d = tmp_path / "data"
+    d.mkdir()
+    rows = {
+        "history": [_sample("history-aaa", "history", head, [
+            _bug("fix1-1", 3, 3, "循环条件写成 i <= items.length，越界读到 undefined"),
+            _bug("fix1-2", 9, 10, "average 删掉了空数组判断，空数组时除以零"),
+        ])],
+        "clean": [_sample("clean-bbb", "clean", first, [])],
+        "injected": [_sample("injected-ccc", "injected", head,
+                             [_bug("m1-1", 3, 3, "off-by-one", operator="off_by_one")], repo=str(clone), base=head)],
+    }
+    for name, samples in rows.items():
+        (d / f"{name}.jsonl").write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in samples))
+    return d
+
+
+def finding(line: int, summary: str) -> dict:
+    return {"file": "src/calc.ts", "line": line, "severity": "important", "category": "logic",
+            "summary": summary, "failure_scenario": "输入 → 错误", "suggested_fix": ""}
+
+
+SAME = {(3, "fix1-1"), (3, "m1-1"), (9, "fix1-2")}
+
+
+class Script:
+    """Reviewer: git_show HEAD, then submit; verifier refutes line 9; judge says same for SAME pairs."""
+
+    def __init__(self, *, buggy_findings=(3, 9, 13), fail_clean: bool = False):
+        self.buggy_findings = buggy_findings
+        self.fail_clean = fail_clean
+        self.show_results: dict[str, str] = {}
+        self.reviews: list[str] = []
+
+    def __call__(self, messages, tools):
+        system, user = messages[0]["content"], messages[1]["content"]
+        buggy = "i <= items.length" in user
+        kind = "buggy" if buggy else "clean"
+        if system == REVIEWER_SYSTEM:
+            if messages[-1]["role"] == "user":
+                self.reviews.append(kind)
+                if kind == "clean" and self.fail_clean:
+                    raise LLMError("rate_limit", "slow down")
+                return tool_turn(("git_show", {"rev": "HEAD", "path": "src/calc.ts"}))
+            self.show_results[kind] = messages[-1]["content"]
+            found = [finding(n, f"第 {n} 行") for n in self.buggy_findings] if buggy else [finding(17, "lastPage 不对")]
+            return tool_turn(("submit_findings", {"findings": found}))
+        if system == VERIFIER_SYSTEM:
+            line = json.loads(user.rsplit("<candidate>\n", 1)[1].split("\n</candidate>", 1)[0])["line"]
+            return tool_turn(("submit_verdict", {"verdict": "refuted" if line == 9 else "confirmed", "evidence": "e"}))
+        assert system == er.JUDGE_SYSTEM
+        line = int(re.search(r"位置：src/calc.ts:(\d+)\n问题", user).group(1))
+        bug = "fix1-1" if "越界" in user else "fix1-2" if "除以零" in user else "m1-1"
+        verdict = "same" if (line, bug) in SAME else "different"
+        return tool_turn(("submit_judgment", {"verdict": verdict, "reason": "r"}))
+
+
+def run(data: Path, out: Path, repo: Path, script: Script, *extra: str) -> int:
+    return er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out), *extra],
+                   llm=FakeLLM(script))
+
+
+def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
+    script = Script()
+    out = tmp_path / "results" / "r1.json"
+    assert run(data, out, repo, script) == er.EXIT_OK
+    doc = json.loads(out.read_text())
+    m = doc["metrics"]["datasets"]
+
+    h = m["history"]
+    assert (h["bugs"], h["hit"], h["hit_candidates"]) == (2, 1, 2)  # fix1-2 only found by a refuted finding
+    assert h["findings"] == {"reported": 2, "real": 1, "false": 0, "unknown": 1, "refuted": 1, "refuted_hit": 1,
+                             "per_sample": 2.0}
+    assert (h["precision_low"], h["precision_high"]) == (0.5, 1.0)
+    assert m["injected"]["by_operator"] == {"off_by_one": {"bugs": 1, "hit": 1, "hit_candidates": 1}}
+    assert m["clean"]["findings"]["unknown"] == 1 and m["clean"]["recall"] is None
+    # judged only pairs within 5 lines: history 3/fix1-1, 9/fix1-2, 13/fix1-2; injected 3/m1-1
+    assert doc["metrics"]["judgments"] == {"same": 3, "different": 1}
+    assert [r["id"] for r in doc["samples"]] == ["history-aaa", "clean-bbb", "injected-ccc"]
+    assert doc["config"]["prompt_hash"] == er.prompt_hash()
+    # every reviewer here makes one git_show call and submits on its second turn
+    assert {(r["reviewer_status"], r["reviewer_turns"], r["reviewer_tool_calls"]) for r in doc["samples"]} == {
+        ("ok", 2, 2)}
+    assert doc["metrics"]["reviewer"] == {"samples": 3, "completed": 3, "at_limit": 0, "turns_recorded": 3,
+                                          "turns_median": 2, "turns_max": 2, "tool_calls_median": 2}
+
+    # the clean sample is the first commit: git_show HEAD (a later commit) is refused
+    assert script.show_results["clean"].startswith("Error: 只能查看本次审查的提交")
+    assert "i <= items.length" in script.show_results["buggy"]
+
+    report = capsys.readouterr().out
+    assert "  history" + " " * 15 + "1/2  50%" + " " * 5 + "2/2 100%" in report
+    assert "被误杀" in report and "待人工判定（3 条）" in report
+    assert "reviewer：完成 3/3，用满 30 轮仍未提交 0 个；轮数中位 2（history 2、clean 2、injected 2）" in report
+
+
+def test_score_uses_labels_and_corrected_judgments(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    run(data, out, repo, Script())
+    doc = json.loads(out.read_text())
+    hist = doc["samples"][0]
+    unmatched = next(i for i, f in enumerate(hist["findings"]) if f["line"] == 13)
+    hist["findings"][unmatched]["label"] = "real"
+    doc["samples"][1]["findings"][0]["label"] = "false"
+    # a person decides the judge was wrong about line 13 vs fix1-2
+    next(j for j in hist["judgments"] if j["finding"] == unmatched)["verdict"] = "same"
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+
+    assert er.main(["--score", str(out)]) == er.EXIT_OK
+    m = json.loads(out.read_text())["metrics"]
+    assert m["datasets"]["history"]["hit"] == 2
+    assert m["datasets"]["clean"]["findings"]["false"] == 1
+    assert m["findings"]["unknown"] == 1  # injected line 13 is still waiting
+    assert "待人工判定（1 条）" in capsys.readouterr().out
+
+    doc = json.loads(out.read_text())
+    doc["samples"][1]["findings"][0]["label"] = "maybe"
+    out.write_text(json.dumps(doc))
+    assert er.main(["--score", str(out)]) == er.EXIT_ERROR
+    assert "label 只能是" in capsys.readouterr().err
+
+
+def test_resume_reruns_only_unfinished(data: Path, repo: Path, tmp_path: Path):
+    out = tmp_path / "results" / "r1.json"
+    assert run(data, out, repo, Script(fail_clean=True)) == er.EXIT_ERROR
+    doc = json.loads(out.read_text())
+    assert {r["id"]: r["status"] for r in doc["samples"]} == {
+        "history-aaa": "ok", "clean-bbb": "incomplete", "injected-ccc": "ok"}
+
+    script = Script()
+    assert er.main(["--resume", str(out)], llm=FakeLLM(script)) == er.EXIT_OK
+    assert script.reviews == ["clean"]
+    doc = json.loads(out.read_text())
+    assert [r["status"] for r in doc["samples"]] == ["ok", "ok", "ok"]
+    assert [r["id"] for r in doc["samples"]] == ["history-aaa", "clean-bbb", "injected-ccc"]
+
+
+def test_report_compares_with_previous_run(data: Path, repo: Path, tmp_path: Path, capsys):
+    first = tmp_path / "results" / "r1.json"
+    run(data, first, repo, Script())
+    doc = json.loads(first.read_text())
+    doc["started"] = "2000-01-01T00:00:00+00:00"
+    first.write_text(json.dumps(doc, ensure_ascii=False))
+    capsys.readouterr()
+
+    run(data, tmp_path / "results" / "r2.json", repo, Script(buggy_findings=(13,)))
+    report = capsys.readouterr().out
+    assert "与上次比较（" in report and "共同完成的样本 3 个" in report
+    assert "history 召回 1/2  50% → 0/2   0%" in report
+    assert "不再命中：history-aaa/fix1-1，injected-ccc/m1-1" in report
+    assert "reviewer 轮数中位 2 → 2" in report
+
+
+def test_missing_workspace_fails_before_any_call(data: Path, repo: Path, tmp_path: Path, capsys):
+    row = json.loads((data / "injected.jsonl").read_text())
+    row["repo"] = str(tmp_path / "gone")
+    (data / "injected.jsonl").write_text(json.dumps(row) + "\n")
+    llm = FakeLLM(Script())
+    code = er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all"], llm=llm)
+    assert code == er.EXIT_ERROR and not llm.calls
+    assert "--restore" in capsys.readouterr().err
+
+
+def test_dry_run_and_no_judge(data: Path, repo: Path, tmp_path: Path):
+    llm = FakeLLM(Script())
+    out = tmp_path / "results" / "dry.json"
+    assert er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out), "--dry-run"],
+                   llm=llm) == er.EXIT_OK
+    assert not llm.calls and not out.exists()
+
+    out = tmp_path / "results" / "nj.json"
+    assert run(data, out, repo, Script(), "--no-judge", "--datasets", "history") == er.EXIT_OK
+    doc = json.loads(out.read_text())
+    assert {j["verdict"] for j in doc["samples"][0]["judgments"]} == {"location_only"}
+    # by location alone line 13 also "hits" fix1-2, which the judge had rejected
+    assert doc["metrics"]["datasets"]["history"]["hit"] == 2
+
+
+def test_pick_takes_datasets_in_turn_and_is_stable():
+    samples = [{"id": f"{d}-{i}", "dataset": d} for d in er.DATASETS for i in range(5)]
+    ten = er.pick(samples, limit=10)
+    assert [s["dataset"] for s in ten[:3]] == list(er.DATASETS)
+    assert sorted(s["dataset"] for s in ten).count("history") == 4
+    assert er.pick(samples, limit=4) == ten[:4]
+    assert er.pick(samples, ids=["clean-2", "history-0"]) == [samples[7], samples[0]]
+    with pytest.raises(er.DataError):
+        er.pick(samples, ids=["nope"])
+
+
+class Stall(Script):
+    """The clean sample's reviewer keeps reading and never submits."""
+
+    def __call__(self, messages, tools):
+        if messages[0]["content"] == REVIEWER_SYSTEM and "i <= items.length" not in messages[1]["content"]:
+            return tool_turn(("read_file", {"path": "src/calc.ts"}))
+        return super().__call__(messages, tools)
+
+
+def test_reviewer_that_never_submits_is_a_failure(data: Path, repo: Path, tmp_path: Path, capsys,
+                                                    monkeypatch: pytest.MonkeyPatch):
+    out = tmp_path / "results" / "r1.json"
+    real = er.ReviewConfig
+    monkeypatch.setattr(er, "ReviewConfig", lambda **kw: real(**{"reviewer_max_turns": 4, **kw}))
+    assert run(data, out, repo, Stall()) == er.EXIT_ERROR
+    doc = json.loads(out.read_text())
+    clean = doc["samples"][1]
+    assert doc["config"]["reviewer_max_turns"] == 4
+    assert (clean["status"], clean["reviewer_status"], clean["reviewer_turns"]) == ("incomplete", "max_turns", 4)
+    assert clean["findings"] == []  # nothing is forced out of it
+    assert doc["metrics"]["reviewer"]["at_limit"] == 1
+    assert doc["metrics"]["reviewer"]["completed"] == 2
+    report = capsys.readouterr()
+    assert "reviewer：完成 2/3，用满 4 轮仍未提交 1 个" in report.out
+    assert "clean-bbb：未完成（reviewer:logic max_turns 达到轮数上限 4，仍未提交），报告 0 条，reviewer 4 轮" in report.err
+
+
+def test_old_results_without_turns_still_score(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    run(data, out, repo, Script())
+    doc = json.loads(out.read_text())
+    for r in doc["samples"]:
+        for k in ("reviewer_status", "reviewer_turns", "reviewer_tool_calls"):
+            del r[k]
+    del doc["config"]["reviewer_max_turns"]
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+    assert er.main(["--score", str(out)]) == er.EXIT_OK
+    assert json.loads(out.read_text())["metrics"]["reviewer"]["turns_recorded"] == 0
+    assert "reviewer：完成 3/3，用满 30 轮仍未提交 0 个\n" in capsys.readouterr().out
+
+
+def test_compares_with_the_run_sharing_most_samples(data: Path, repo: Path, tmp_path: Path, capsys):
+    results = tmp_path / "results"
+    run(data, results / "full.json", repo, Script())
+    run(data, results / "one.json", repo, Script(), "--ids", "clean-bbb")
+    for name, started in (("full.json", "2000-01-01T00:00:00+00:00"), ("one.json", "2000-01-02T00:00:00+00:00")):
+        doc = json.loads((results / name).read_text())
+        doc["started"] = started
+        (results / name).write_text(json.dumps(doc, ensure_ascii=False))
+    capsys.readouterr()
+
+    run(data, results / "again.json", repo, Script())
+    assert "与上次比较（" in (report := capsys.readouterr().out)
+    assert "full.json，共同完成的样本 3 个" in report

@@ -1,0 +1,85 @@
+# review-agent
+
+本地代码审查 agent：读 git diff，找出改动中的正确性 bug。M1 只有 logic 视角，模型用 DeepSeek（`deepseek-v4-pro`）。
+
+设计文档：[docs/design.md](docs/design.md)
+
+## 安装与运行
+
+```bash
+uv sync
+# 在环境变量或当前目录的 .env 里设置 DEEPSEEK_API_KEY=...
+
+uv run review                       # 工作区未提交的改动（相对 HEAD）
+uv run review --staged              # 暂存区
+uv run review main...HEAD           # 两个 ref 之间
+uv run review --commit a1b2c3d      # 单个提交
+uv run review --repo ../other-repo  # 审查别的仓库
+uv run review --json                # 输出 JSON
+uv run review -v                    # 显示工具调用、被丢弃的候选和验证依据
+```
+
+退出码：0 = 没有 important 问题；1 = 有 important 问题；2 = 审查没能完成。
+
+审查时会把 diff 和模型读到的代码发送给 DeepSeek API。`.env`、`*.pem`、`*.key` 等文件不会被读取，diff 中疑似密钥的内容会在发送前打码。
+
+## Eval 数据集
+
+历史修复和干净改动两类样本从 smash_mate 的提交历史里生成，分两步，中间人工确认：
+
+```bash
+# 1. 生成候选：eval/data/candidates/history.json、clean.json
+uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate
+
+# 2. 在候选文件里把要用的标成 "keep": true，必要时拆分或改写 bugs（重新生成会保留这些修改）
+
+# 3. 检查并写入 eval/data/history.jsonl、clean.jsonl，按固定种子把 1/3 划为 test
+uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate --finalize
+```
+
+历史修复候选用 `git blame` 把 fix 提交删改的行追溯到引入它们的提交，样本审查的是那个提交中、修复涉及的文件。已经分好的样本再次 finalize 时不换组。
+
+植入 bug 候选另有一个脚本生成（需要下面的测试库在运行，一次约半小时到一小时）：
+
+```bash
+# 写 eval/data/candidates/injected.json；之后同样标 keep，再运行上面的 --finalize，生成 eval/data/injected.jsonl
+uv run python -m eval.inject_bugs --repo /home/shaopeng/smash_mate
+```
+
+它在 `eval/workspace/smash_mate`（smash_mate 的克隆，`node_modules` 链接到原仓库）里，对 `server/modules/*/service.ts`、`repository.ts` 逐个尝试 5 类植入：off-by-one、条件取反、漏掉 null 检查、返回值未使用、错误的默认值。只保留类型检查发现不了、而且让原本通过的测试失败的植入，再把这处改动放进最初写那几行代码的提交的副本里，作为样本审查的提交。原仓库不会被改动。工作副本删掉后，用 `--restore` 可以按候选文件重建出 sha 相同的提交。
+
+## 跑评测
+
+每次运行都会花真实的 API 费用，并把样本代码发送到 DeepSeek API。调 prompt 时先跑 10 个样本，确定改动后再跑全量；最终结论只看 test 集。
+
+```bash
+uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --dry-run   # 先看要跑哪些、粗估费用
+uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --note "改了 X"
+uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --no-verify            # 对比 verifier 的作用
+uv run python -m eval.run --resume eval/results/<文件>.json   # 中断或有样本失败时继续
+uv run python -m eval.run --score eval/results/<文件>.json    # 人工判定后重新算分（不调用 API）
+```
+
+- 每个样本按 `review --commit <提交> --paths <文件>` 审查：history 和 clean 在 `--repo` 里，injected 在 `eval/workspace/smash_mate` 里。评测时 `git_show` 只能看被审查的提交及更早的提交，看不到后来的修复。
+- 一条问题和标准答案在同一文件、行号相差不超过 5 行时，再调一次 `low` 强度的模型判断两者是不是同一个缺陷。被 verifier 驳回的问题也参与匹配，所以报告里同时有“最终报告”和“reviewer 候选”两个召回。
+- 结果写到 `eval/results/<时间戳>.json`，每跑完一个样本就保存一次，报告末尾和上一次同划分的结果比较。
+- 精度要人工判定：没命中标准答案的问题（clean 集上的全部问题）在报告末尾列出，在结果文件里给它们填 `"label": "real"` 或 `"false"`，再用 `--score` 重新算分；判定前精度显示为一个范围。模型判断错了，就直接改对应 judgment 的 `verdict`。
+
+## smash_mate 测试库（eval 用）
+
+eval 在 smash_mate 上植入 bug 后，要跑它的测试确认 bug 生效。测试库是 PostgreSQL 16，用 Ubuntu 的安装包解压到 `~/.local/pg16` 运行，不需要 sudo 和 Docker，对应 smash_mate docker-compose 里的 `postgres-test`（端口 5433）：
+
+```bash
+scripts/test-db.sh init     # 首次：下载解压、建库（已完成）
+scripts/test-db.sh start    # 重启机器后需要手动启动
+scripts/test-db.sh status
+scripts/test-db.sh stop
+```
+
+## 测试
+
+```bash
+uv run pytest
+```
+
+测试使用脚本化的假模型和临时 git 仓库，不调用真实 API。
