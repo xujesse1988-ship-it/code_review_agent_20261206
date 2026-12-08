@@ -61,7 +61,8 @@ from typing import Any, Callable, Iterable, Literal
 
 from pydantic import Field
 
-from review_agent.agent_loop import AgentSpec, run_agent
+from review_agent.agent_loop import AgentSpec, CallRecord, run_agent
+from review_agent.calllog import CallLog, Trace
 from review_agent.cli import API_KEY_VAR, read_env_file_value
 from review_agent.diff import DiffSpec
 from review_agent.llm import DEFAULT_MODEL, DeepSeekClient, LLMClient, LLMError, Usage
@@ -232,7 +233,7 @@ def judge_message(bug: dict[str, Any], finding: dict[str, Any]) -> str:
 
 
 def judge_pair(llm: LLMClient, bug: dict[str, Any], finding: dict[str, Any], *,
-               strict_tools: bool) -> tuple[str, str, Usage]:
+               strict_tools: bool, trace: Trace | None = None) -> tuple[str, str, Usage]:
     """("same" | "different" | "error", reason, usage)."""
     spec = AgentSpec(
         system=JUDGE_SYSTEM,
@@ -246,7 +247,7 @@ def judge_pair(llm: LLMClient, bug: dict[str, Any], finding: dict[str, Any], *,
         strict_tools=strict_tools,
         nudge=f"请调用 {SUBMIT_JUDGMENT} 提交判断。",
     )
-    result = run_agent(llm, spec)
+    result = run_agent(llm, spec, trace=trace)
     if isinstance(result.output, Judgment):
         return result.output.verdict, result.output.reason, result.usage
     return "error", f"{result.status}：{result.error}", result.usage
@@ -297,6 +298,17 @@ def candidate_stages(result: ReviewResult) -> list[tuple[Any, str]]:
     return out
 
 
+def call_dict(call: CallRecord) -> dict[str, Any]:
+    """A reviewer tool call for the result file. The output itself is left out: the commit and the
+    arguments reproduce it."""
+    try:
+        args: Any = json.loads(call.arguments or "{}")
+    except json.JSONDecodeError:
+        args = call.arguments  # kept as the model sent it
+    return {"turn": call.turn, "tool": call.name, "args": args, "output_chars": call.output_chars,
+            "error": call.error, "truncated": call.truncated}
+
+
 def run_key(record: dict[str, Any]) -> tuple[str, int]:
     """(sample id, run number). Results written before --repeat existed have one run per sample."""
     return record["id"], record.get("run", 1)
@@ -307,7 +319,7 @@ def run_name(record: dict[str, Any], repeat: int) -> str:
 
 
 def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str, Any], run: int = 1,
-               log: Log | None = None, tool_log: Log | None = None) -> dict[str, Any]:
+               log: Log | None = None, tool_log: Log | None = None, trace: Trace | None = None) -> dict[str, Any]:
     """Review one sample and match its findings against the gold bugs. Never raises."""
     started = time.monotonic()
     record: dict[str, Any] = {
@@ -330,6 +342,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
         "reviewer_status": None,
         "reviewer_turns": None,
         "reviewer_tool_calls": None,
+        "reviewer_calls": None,
         "usage": usage_dict(Usage()),
         "judge_usage": usage_dict(Usage()),
         "elapsed": 0.0,
@@ -337,7 +350,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
     try:
         result = run_review(
             root, DiffSpec("commit", commit=sample["commit"], paths=sample["paths"]), llm, review_config(cfg),
-            log=log, tool_log=tool_log,
+            log=log, tool_log=tool_log, trace=trace,
         )
     except ReviewAborted as exc:
         record.update(status="error", error=str(exc), elapsed=round(time.monotonic() - started, 1))
@@ -352,6 +365,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
         (i.status for i in result.incomplete if i.stage.startswith("reviewer")), "ok")
     record["reviewer_turns"] = result.reviewer_turns
     record["reviewer_tool_calls"] = result.reviewer_tool_calls
+    record["reviewer_calls"] = [call_dict(c) for c in result.reviewer_calls]
     if not result.reviewer_ok:
         record["status"] = "incomplete"
         record["error"] = "；".join(
@@ -368,7 +382,9 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
                 continue
             if cfg["judge"]:
                 try:
-                    verdict, reason, u = judge_pair(llm, bug, finding, strict_tools=cfg["strict_tools"])
+                    verdict, reason, u = judge_pair(
+                        llm, bug, finding, strict_tools=cfg["strict_tools"],
+                        trace=trace.child(stage="judge", finding=i, bug=bug["id"]) if trace else None)
                     judge_usage.add(u)
                 except Exception as exc:  # keep the paid review even if a judge call breaks
                     verdict, reason = "error", f"{type(exc).__name__}: {exc}"
@@ -389,7 +405,7 @@ def as_draft(finding: dict[str, Any]) -> FindingDraft:
 
 
 def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str, Any],
-                    log: Log | None = None) -> dict[str, Any]:
+                    log: Log | None = None, trace: Trace | None = None) -> dict[str, Any]:
     """Verify an earlier record's candidates again, keeping its matches and labels. Never raises.
 
     The findings keep their order, so judgments (which point at findings by index) and labels stay
@@ -401,7 +417,7 @@ def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[s
     try:
         result = verify_candidates(
             root, DiffSpec("commit", commit=src["commit"], paths=src["paths"]), llm, review_config(cfg),
-            [as_draft(f) for f in src["findings"]], log=log,
+            [as_draft(f) for f in src["findings"]], log=log, trace=trace,
         )
     except Exception as exc:  # one broken sample must not end a paid run
         error = str(exc) if isinstance(exc, ReviewAborted) else f"{type(exc).__name__}: {exc}"
@@ -799,6 +815,11 @@ def _display(path: Path) -> str:
         return str(path)
 
 
+def call_log_path(result: Path) -> Path:
+    """Where a run logs its model requests: beside the result, ``<name>.calls.jsonl``."""
+    return result.with_name(result.stem + ".calls.jsonl")
+
+
 def save(path: Path, doc: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -1085,7 +1106,8 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         cost = f"粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每次审查约 ${EST_COST_PER_SAMPLE} 估）"
     log(
         f"要{'复核' if sources else '跑'} {len(todo)} {unit}（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
-        + f"），{cost}。会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}"
+        + f"），{cost}。会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}，"
+        f"每次模型调用记到 {_display(call_log_path(out))}"
     )
     if args.dry_run:
         for s, k in todo:
@@ -1100,56 +1122,70 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
             print(f"错误：{exc}", file=sys.stderr)
             return EXIT_ERROR
 
-    order = {sid: n for n, sid in enumerate(cfg["sample_ids"])}
-    doc["samples"] = [r for r in doc["samples"] if run_key(r) in done]
-    save(out, doc)
-    wall = time.monotonic()
-    counter = iter(range(1, len(todo) + 1))
-
-    def work(sample: dict[str, Any], k: int) -> None:
-        sid = run_name({"id": sample["id"], "run": k}, repeat)
-        stage_log = (lambda m: log(f"  [{sid}] {m}")) if args.verbose else None
-        if sources:
-            record = reverify_sample(sources[(sample["id"], k)], roots[sample["id"]], llm, cfg, log=stage_log)
-        else:
-            record = run_sample(sample, roots[sample["id"]], llm, cfg, run=k, log=stage_log, tool_log=stage_log)
-        with lock:
-            doc["samples"] = sorted([*doc["samples"], record], key=lambda r: (order[r["id"]], r.get("run", 1)))
-            save(out, doc)
-            n = next(counter)
-        if record["status"] == "error":
-            log(f"[{n}/{len(todo)}] {sid}：出错：{record['error'][:200]}")
-            return
-        hits = bug_hits(record)
-        reported = sum(1 for f in record["findings"] if f["stage"] == "reported")
-        got = f"，命中 {sum(h[0] for h in hits.values())}/{len(hits)} 个 bug" if hits else ""
-        cost = Usage(**record["usage"]).estimate_cost(cfg["model"])
-        state = "完成" if record["status"] == "ok" else f"未完成（{record['error'][:120]}）"
-        # a re-verification copies the reviewer fields from its source, which results from before 12-08 lack
-        effort = f"复核 {len(record['findings'])} 条候选" if sources else f"reviewer {record['reviewer_turns']} 轮"
-        log(f"[{n}/{len(todo)}] {sid}：{state}，报告 {reported} 条{got}，{effort}，"
-            f"{_money(cost)}，{record['elapsed']:.0f} 秒")
-
-    pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
-    futures = [pool.submit(work, s, k) for s, k in todo]
     try:
-        for fut in as_completed(futures):
-            fut.result()
-    except KeyboardInterrupt:
-        log("已中断：不再开始新的样本，等进行中的样本结束后保存（再按一次 Ctrl-C 强制退出）…")
-        pool.shutdown(wait=True, cancel_futures=True)
-        log(f"已保存到 {_display(out)}。用 python -m eval.run --resume {_display(out)} 继续")
+        calls = CallLog(call_log_path(out))  # --resume appends to the same file
+    except OSError as exc:
+        print(f"错误：打不开调用日志 {call_log_path(out)}：{exc}", file=sys.stderr)
         return EXIT_ERROR
-    finally:
-        pool.shutdown(wait=False)
+    try:
+        order = {sid: n for n, sid in enumerate(cfg["sample_ids"])}
+        doc["samples"] = [r for r in doc["samples"] if run_key(r) in done]
+        doc["call_log"] = call_log_path(out).name
+        save(out, doc)
+        wall = time.monotonic()
+        counter = iter(range(1, len(todo) + 1))
 
-    doc["finished"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    doc["wall_seconds"] = round(doc.get("wall_seconds", 0) + time.monotonic() - wall, 1)
-    doc["metrics"] = score(doc["samples"], cfg["model"])
-    save(out, doc)
-    prev = baseline_for(doc, out)
-    print(render_report(doc, doc["metrics"], compare(doc, *prev) if prev else None), end="")
-    return EXIT_OK if all(r["status"] == "ok" for r in doc["samples"]) else EXIT_ERROR
+        def work(sample: dict[str, Any], k: int) -> None:
+            sid = run_name({"id": sample["id"], "run": k}, repeat)
+            stage_log = (lambda m: log(f"  [{sid}] {m}")) if args.verbose else None
+            trace = calls.trace(sample=sample["id"], run=k)
+            if sources:
+                record = reverify_sample(sources[(sample["id"], k)], roots[sample["id"]], llm, cfg, log=stage_log,
+                                         trace=trace)
+            else:
+                record = run_sample(sample, roots[sample["id"]], llm, cfg, run=k, log=stage_log, tool_log=stage_log,
+                                    trace=trace)
+            with lock:
+                doc["samples"] = sorted([*doc["samples"], record], key=lambda r: (order[r["id"]], r.get("run", 1)))
+                save(out, doc)
+                n = next(counter)
+            if record["status"] == "error":
+                log(f"[{n}/{len(todo)}] {sid}：出错：{record['error'][:200]}")
+                return
+            hits = bug_hits(record)
+            reported = sum(1 for f in record["findings"] if f["stage"] == "reported")
+            got = f"，命中 {sum(h[0] for h in hits.values())}/{len(hits)} 个 bug" if hits else ""
+            cost = Usage(**record["usage"]).estimate_cost(cfg["model"])
+            state = "完成" if record["status"] == "ok" else f"未完成（{record['error'][:120]}）"
+            # a re-verification copies the reviewer fields from its source, which results from before 12-08 lack
+            effort = f"复核 {len(record['findings'])} 条候选" if sources else f"reviewer {record['reviewer_turns']} 轮"
+            log(f"[{n}/{len(todo)}] {sid}：{state}，报告 {reported} 条{got}，{effort}，"
+                f"{_money(cost)}，{record['elapsed']:.0f} 秒")
+
+        pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
+        futures = [pool.submit(work, s, k) for s, k in todo]
+        try:
+            for fut in as_completed(futures):
+                fut.result()
+        except KeyboardInterrupt:
+            log("已中断：不再开始新的样本，等进行中的样本结束后保存（再按一次 Ctrl-C 强制退出）…")
+            pool.shutdown(wait=True, cancel_futures=True)
+            log(f"已保存到 {_display(out)}。用 python -m eval.run --resume {_display(out)} 继续")
+            return EXIT_ERROR
+        finally:
+            pool.shutdown(wait=False)
+
+        doc["finished"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        doc["wall_seconds"] = round(doc.get("wall_seconds", 0) + time.monotonic() - wall, 1)
+        doc["metrics"] = score(doc["samples"], cfg["model"])
+        save(out, doc)
+        prev = baseline_for(doc, out)
+        print(render_report(doc, doc["metrics"], compare(doc, *prev) if prev else None), end="")
+        return EXIT_OK if all(r["status"] == "ok" for r in doc["samples"]) else EXIT_ERROR
+    finally:
+        calls.close()
+        if calls.failure:
+            print(f"警告：调用日志写到一半失败，之后的调用没有记录：{calls.failure}", file=sys.stderr)
 
 
 if __name__ == "__main__":

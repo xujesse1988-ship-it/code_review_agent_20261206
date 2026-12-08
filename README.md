@@ -18,6 +18,7 @@ uv run review --repo ../other-repo  # 审查别的仓库
 uv run review --json                # 输出 JSON
 uv run review -v                    # 显示工具调用、被丢弃的候选和验证依据
 uv run review --show-plausible      # 同时展示 verifier 判为“可能成立”的问题（默认不展示）
+uv run review --log-file calls.jsonl  # 把每次模型调用记到文件里（格式见“跑评测”一节的调用日志）
 ```
 
 退出码：0 = 没有 important 问题；1 = 有 important 问题；2 = 审查没能完成。
@@ -75,6 +76,13 @@ uv run python -m eval.run --reverify eval/results/<文件>.json # 改了 verifie
 - 一条问题和标准答案在同一文件、行号相差不超过 5 行时，再调一次 `low` 强度的模型判断两者是不是同一个缺陷。被 verifier 驳回的问题也参与匹配，所以报告里同时有“最终报告”和“reviewer 候选”两个召回。
 - 同一个样本每次审查的结果可能不同。`--repeat N` 让每个样本审查 N 次（费用也是 N 倍），召回和精度按所有次数合计，报告里另列每个 bug 在 N 次里命中了几次。比较两版 prompt 时，用命中率比，不要只看一次的结果。
 - 结果写到 `eval/results/<时间戳>.json`，每跑完一个样本就保存一次，报告末尾和上一次同划分的结果比较。
+- 每次审查都在 `reviewer_calls` 里按顺序记下 reviewer 的工具调用：第几轮、哪个工具、参数、返回了多少字符、是否出错或被截断。不存工具的输出，按提交和参数可以重新得到。reviewer 用满轮数没有提交时，看这里它把轮数花在了哪里。
+- 每次模型调用（reviewer、verifier、匹配判定）都记在结果文件旁边的 `<时间戳>.calls.jsonl` 里，一次请求一行，`--resume` 接着往同一个文件里写。
+  - 每行有：`sample`、`run`、`stage`（reviewer / verifier / judge），verifier 还有 `candidate`（对应结果文件里 `findings` 的下标）和 `where`，匹配判定有 `finding` 和 `bug`。
+  - `conversation` 区分每一次 agent 运行，`turn` 是这次运行里的第几次请求，和 `reviewer_calls` 的轮次一致。
+  - `messages` 是这次请求新加进对话的消息，`reply` 是模型的完整回复，包括思考过程 `reasoning_content`。另外还有 `usage`、`finish_reason`、`elapsed`，出错时有 `error`。
+  - 每段对话的第一行还带上 system prompt、user 消息和工具定义。所以按 `conversation` 把各行的 `messages` 和 `reply` 依次接起来，就是模型看到的完整对话。
+  - 内容和发给 DeepSeek API 的完全一样，包括样本代码。目录已经被 gitignore。按上次完整 train 集的用量估算，一次大约 10–15 MB。
 - 改 verifier 时用 `--reverify`：不重跑 reviewer，用当前的 verifier 复核原结果里的候选，沿用原来的匹配判定和人工判定，报告和原结果比较。这样比较的是同一批候选，不受 reviewer 每次结果不同的影响，也只花 verifier 的费用。只有原来被驳回、这次放行的候选需要补判定。
 - verifier 判为 plausible 的问题默认不进报告（`review` 加 `--show-plausible` 才展示）。eval 把它们记为 `stage: "plausible"`，不计入精度。报告里单独列出被驳回和判为 plausible 的候选中有几条是真问题（命中标准答案，或人工判为真），也就是被 verifier 挡掉的真问题。
 - 精度要人工判定：没命中标准答案的问题（clean 集上的全部问题）在报告末尾列出，在结果文件里给它们填 `"label": "real"` 或 `"false"`，再用 `--score` 重新算分；判定前精度显示为一个范围。模型判断错了，就直接改对应 judgment 的 `verdict`。

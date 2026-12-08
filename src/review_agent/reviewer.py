@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .agent_loop import AgentResult, AgentSpec, Logger, run_agent
+from .calllog import Trace
 from .llm import LLMClient
 from .models import FindingDraft, SubmitFindings
 from .prompts import REVIEWER_NUDGE, REVIEWER_SYSTEM, reviewer_user_message
@@ -20,6 +21,7 @@ def review(
     max_tokens: int,
     strict_tools: bool,
     log: Logger | None = None,
+    trace: Trace | None = None,
 ) -> tuple[list[FindingDraft], AgentResult]:
     spec = AgentSpec(
         system=REVIEWER_SYSTEM,
@@ -33,6 +35,6 @@ def review(
         strict_tools=strict_tools,
         nudge=REVIEWER_NUDGE,
     )
-    result = run_agent(llm, spec, log)
+    result = run_agent(llm, spec, log, trace)
     drafts = result.output.findings if isinstance(result.output, SubmitFindings) else []
     return drafts, result

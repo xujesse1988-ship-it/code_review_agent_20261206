@@ -99,10 +99,13 @@ class ToolRegistry:
         return truncate(output, self.max_output_chars)
 
 
+TRUNCATION_MARK = "…[输出已截断："  # starts the last line of a truncated tool output
+
+
 def truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
-    return text[:limit] + f"\n…[输出已截断：共 {len(text)} 字符，只显示前 {limit} 字符。请缩小范围后重试]"
+    return text[:limit] + f"\n{TRUNCATION_MARK}共 {len(text)} 字符，只显示前 {limit} 字符。请缩小范围后重试]"
 
 
 def _brief_errors(exc: ValidationError) -> str:

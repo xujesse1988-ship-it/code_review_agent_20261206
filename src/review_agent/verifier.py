@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .agent_loop import AgentResult, AgentSpec, Logger, run_agent
+from .calllog import Trace
 from .llm import LLMClient
 from .models import FindingDraft, Verdict
 from .prompts import VERIFIER_NUDGE, VERIFIER_SYSTEM, verifier_user_message
@@ -20,6 +21,7 @@ def verify(
     max_tokens: int,
     strict_tools: bool,
     log: Logger | None = None,
+    trace: Trace | None = None,
 ) -> tuple[Verdict | None, AgentResult]:
     spec = AgentSpec(
         system=VERIFIER_SYSTEM,
@@ -33,6 +35,6 @@ def verify(
         strict_tools=strict_tools,
         nudge=VERIFIER_NUDGE,
     )
-    result = run_agent(llm, spec, log)
+    result = run_agent(llm, spec, log, trace)
     verdict = result.output if isinstance(result.output, Verdict) else None
     return verdict, result

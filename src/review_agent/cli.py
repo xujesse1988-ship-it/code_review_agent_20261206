@@ -12,6 +12,7 @@ import os
 import sys
 from pathlib import Path
 
+from .calllog import CallLog
 from .diff import DiffSpec
 from .llm import DEFAULT_MODEL, DeepSeekClient, LLMError
 from .pipeline import ReviewAborted, ReviewConfig, run_review
@@ -78,6 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-diff-lines", type=int, default=1500, help="改动行数上限，默认 1500")
     p.add_argument("--concurrency", type=int, default=4, help="verifier 并发数，默认 4")
     p.add_argument("--no-strict", action="store_true", help="不使用 strict 工具模式（走非 beta 地址）")
+    p.add_argument("--log-file", type=Path, metavar="PATH",
+                   help="把每次模型调用（发送的消息、完整回复、用量）追加到这个 JSONL 文件")
     p.add_argument("-v", "--verbose", action="store_true", help="显示工具调用、丢弃的候选和验证依据")
     p.add_argument("-q", "--quiet", action="store_true", help="不输出进度")
     return p
@@ -129,13 +132,24 @@ def main(argv: list[str] | None = None) -> int:
         max_diff_lines=args.max_diff_lines,
     )
     try:
-        result = run_review(root, spec, llm, config, log=log, tool_log=tool_log)
+        calls = CallLog(args.log_file) if args.log_file else None
+    except OSError as exc:
+        print(f"错误：打不开调用日志 {args.log_file}：{exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        result = run_review(root, spec, llm, config, log=log, tool_log=tool_log,
+                            trace=calls.trace() if calls else None)
     except ReviewAborted as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:
         print("已中断", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        if calls:
+            calls.close()
+            if calls.failure:
+                print(f"警告：调用日志写到一半失败，之后的调用没有记录：{calls.failure}", file=sys.stderr)
 
     if args.json:
         print(json.dumps(to_json(result), ensure_ascii=False, indent=2))

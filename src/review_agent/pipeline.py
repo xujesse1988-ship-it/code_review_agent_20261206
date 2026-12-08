@@ -11,7 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .agent_loop import AgentResult, Logger
+from .agent_loop import AgentResult, CallRecord, Logger
+from .calllog import Trace
 from .diff import DiffSpec, FileDiff, get_diff, parse_diff, redact_secrets, render_for_model, skip_reason
 from .llm import LLMClient, Usage
 from .models import Finding, FindingDraft
@@ -84,6 +85,8 @@ class ReviewResult:
     reviewer_ok: bool = True
     reviewer_turns: int = 0
     reviewer_tool_calls: int = 0
+    # every reviewer tool call in order, kept so a review that ran out of turns can be looked into
+    reviewer_calls: list[CallRecord] = field(default_factory=list)
 
     @property
     def additions(self) -> int:
@@ -155,8 +158,10 @@ def run_review(
     config: ReviewConfig,
     log: Logger | None = None,
     tool_log: Logger | None = None,
+    trace: Trace | None = None,
 ) -> ReviewResult:
-    """Run one review. ``log`` gets stage progress; ``tool_log`` gets every reviewer tool call."""
+    """Run one review. ``log`` gets stage progress; ``tool_log`` gets every reviewer tool call;
+    ``trace`` gets every model request, tagged with its stage."""
     log = log or (lambda _msg: None)
     started = time.monotonic()
     p = _prepare(root, spec, llm, config, log)
@@ -174,9 +179,11 @@ def run_review(
         max_tokens=config.max_tokens,
         strict_tools=config.strict_tools,
         log=tool_log,
+        trace=trace.child(stage="reviewer", lens=config.lens) if trace else None,
     )
     result.usage.add(rres.usage)
     result.reviewer_turns, result.reviewer_tool_calls = rres.turns, rres.tool_calls
+    result.reviewer_calls = rres.calls
     if rres.status != "ok":
         result.reviewer_ok = False
         result.incomplete.append(Incomplete(f"reviewer:{config.lens}", rres.status, rres.error))
@@ -198,7 +205,7 @@ def run_review(
             continue
         candidates.append(finding)
 
-    _finish(llm, p, candidates, config, log)
+    _finish(llm, p, candidates, config, log, trace)
     result.elapsed = time.monotonic() - started
     return result
 
@@ -210,6 +217,7 @@ def verify_candidates(
     config: ReviewConfig,
     drafts: list[FindingDraft],
     log: Logger | None = None,
+    trace: Trace | None = None,
 ) -> ReviewResult:
     """Verify, adjust and dedupe the given candidates, without running the reviewer.
 
@@ -225,17 +233,18 @@ def verify_candidates(
         reason = _location_problem(f, p.by_path, p.view)
         if reason:
             raise ReviewAborted(f"{f.file}:{f.line} 不是这次 diff 里的有效位置：{reason}")
-    _finish(llm, p, candidates, config, log)
+    _finish(llm, p, candidates, config, log, trace)
     p.result.elapsed = time.monotonic() - started
     return p.result
 
 
-def _finish(llm: LLMClient, p: _Prepared, candidates: list[Finding], config: ReviewConfig, log: Logger) -> None:
+def _finish(llm: LLMClient, p: _Prepared, candidates: list[Finding], config: ReviewConfig, log: Logger,
+            trace: Trace | None) -> None:
     """Steps 4 and 5: verify, then adjust severity, hide plausible findings, dedupe and sort."""
     result = p.result
     result.candidates = candidates
     if config.verify and candidates:
-        _verify_all(llm, p.read_tools, p.context, candidates, config, result, log)
+        _verify_all(llm, p.read_tools, p.context, candidates, config, result, log, trace)
 
     survivors = [f for f in candidates if f.verdict != "refuted"]
     for f in survivors:
@@ -264,12 +273,15 @@ def _verify_all(
     config: ReviewConfig,
     result: ReviewResult,
     log: Logger,
+    trace: Trace | None,
 ) -> None:
     total = len(candidates)
     log(f"验证中：{total} 条候选，并发 {min(config.verifier_concurrency, total)}")
 
-    def one(finding: Finding) -> tuple[Finding, object, AgentResult]:
+    def one(i: int, finding: Finding) -> tuple[Finding, object, AgentResult]:
         draft = FindingDraft(**finding.model_dump(include=set(FindingDraft.model_fields)))
+        # candidate = index in result.candidates (the reviewer's order)
+        tagged = trace.child(stage="verifier", candidate=i, where=f"{finding.file}:{finding.line}") if trace else None
         verdict, vres = verify(
             llm,
             read_tools,
@@ -279,11 +291,12 @@ def _verify_all(
             max_turns=config.verifier_max_turns,
             max_tokens=config.max_tokens,
             strict_tools=config.strict_tools,
+            trace=tagged,
         )
         return finding, verdict, vres
 
     with ThreadPoolExecutor(max_workers=max(1, config.verifier_concurrency)) as pool:
-        for finding, verdict, vres in pool.map(one, candidates):
+        for finding, verdict, vres in pool.map(one, range(total), candidates):
             result.usage.add(vres.usage)
             where = f"{finding.file}:{finding.line}"
             if verdict is None:

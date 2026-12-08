@@ -114,6 +114,25 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
         ("ok", 2, 2)}
     assert doc["metrics"]["reviewer"] == {"samples": 3, "completed": 3, "at_limit": 0, "turns_recorded": 3,
                                           "turns_median": 2, "turns_max": 2, "tool_calls_median": 2}
+    hist_calls, clean_calls = doc["samples"][0]["reviewer_calls"], doc["samples"][1]["reviewer_calls"]
+    assert [(c["turn"], c["tool"]) for c in hist_calls] == [(1, "git_show"), (2, "submit_findings")]
+    assert hist_calls[0]["args"] == {"rev": "HEAD", "path": "src/calc.ts"}
+    assert hist_calls[0]["output_chars"] == len(script.show_results["buggy"])
+    assert (hist_calls[0]["error"], hist_calls[0]["truncated"]) == ("", False)
+    assert [f["line"] for f in hist_calls[1]["args"]["findings"]] == [3, 9, 13]
+    assert clean_calls[0]["error"].startswith("Error: 只能查看本次审查的提交")
+
+    # every model request is in the call log beside the result, tagged with what it was for
+    assert doc["call_log"] == "r1.calls.jsonl"
+    calls = [json.loads(line) for line in (out.parent / "r1.calls.jsonl").read_text().splitlines()]
+    requests = sum(r["usage"]["requests"] + r["judge_usage"]["requests"] for r in doc["samples"])
+    assert len(calls) == requests == 3 * 2 + 7 + 4  # reviewers, verifiers (3 + 1 + 3 candidates), judges
+    assert {(c["sample"], c["run"], c["stage"]) for c in calls if c["stage"] != "verifier"} >= {
+        ("history-aaa", 1, "reviewer"), ("history-aaa", 1, "judge"), ("clean-bbb", 1, "reviewer")}
+    judge = next(c for c in calls if c["stage"] == "judge" and c["sample"] == "history-aaa" and c["finding"] == 1)
+    assert judge["bug"] == "fix1-2" and "除以零" in judge["messages"][1]["content"]
+    verifier = [(c["sample"], c["candidate"]) for c in calls if c["stage"] == "verifier" and c["where"] == "src/calc.ts:9"]
+    assert sorted(verifier) == [("history-aaa", 1), ("injected-ccc", 1)]  # = their index in findings
 
     # the clean sample is the first commit: git_show HEAD (a later commit) is refused
     assert script.show_results["clean"].startswith("Error: 只能查看本次审查的提交")
@@ -176,6 +195,10 @@ def test_resume_reruns_only_unfinished(data: Path, repo: Path, tmp_path: Path):
     doc = json.loads(out.read_text())
     assert [r["status"] for r in doc["samples"]] == ["ok", "ok", "ok"]
     assert [r["id"] for r in doc["samples"]] == ["history-aaa", "clean-bbb", "injected-ccc"]
+    # the resumed run appends to the same call log, after the failed request
+    calls = [json.loads(line) for line in (out.parent / "r1.calls.jsonl").read_text().splitlines()]
+    clean = [c for c in calls if c["sample"] == "clean-bbb" and c["stage"] == "reviewer"]
+    assert [("error" in c, c["turn"]) for c in clean] == [(True, 1), (False, 1), (False, 2)]
 
 
 def test_report_compares_with_previous_run(data: Path, repo: Path, tmp_path: Path, capsys):
@@ -251,7 +274,14 @@ def test_reviewer_that_never_submits_is_a_failure(data: Path, repo: Path, tmp_pa
     clean = doc["samples"][1]
     assert doc["config"]["reviewer_max_turns"] == 4
     assert (clean["status"], clean["reviewer_status"], clean["reviewer_turns"]) == ("incomplete", "max_turns", 4)
+    # a review that ran out of turns has its full conversation in the call log
+    calls = [json.loads(line) for line in (out.parent / "r1.calls.jsonl").read_text().splitlines()]
+    assert [c["turn"] for c in calls if c["sample"] == "clean-bbb"] == [1, 2, 3, 4]
+    assert all("reasoning_content" in c["reply"] for c in calls if c["sample"] == "clean-bbb")
     assert clean["findings"] == []  # nothing is forced out of it
+    # what it spent its turns on stays in the result
+    assert [(c["turn"], c["tool"], c["args"]) for c in clean["reviewer_calls"]] == [
+        (n, "read_file", {"path": "src/calc.ts"}) for n in range(1, 5)]
     assert doc["metrics"]["reviewer"]["at_limit"] == 1
     assert doc["metrics"]["reviewer"]["completed"] == 2
     report = capsys.readouterr()

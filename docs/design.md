@@ -167,6 +167,7 @@ agent 读的是不可信的代码，所以它只能读、不能写，也不能�
 | 敏感信息外发 | 读取 `.env` 后内容进入 API 请求 | 敏感文件黑名单；diff 中出现疑似密钥（如 `AKIA…`、`-----BEGIN … KEY-----`）时，发送前打码并在报告中提示 |
 | 参数注入 | `rev` 传入 `--output=/tmp/x` 之类的选项 | 不经过 shell；参数不允许以 `-` 开头 |
 | 成本失控 | diff 过大，或模型反复调用工具 | diff 超过行数阈值时拒绝并提示缩小范围；`max_turns` 限制每一路的轮数；报告用量 |
+| 调用日志外泄 | 调用日志里有发给模型的全部内容，包括代码 | 只在本地写：eval 写在已被 gitignore 的 `eval/results/`，`review` 只在加了 `--log-file` 时才写；内容和发给 API 的相同，打码在写日志之前就已完成 |
 
 ## Eval 方案
 
@@ -234,6 +235,7 @@ review --show-nits              # 同时展示 nit
 review --show-plausible         # 同时展示 verifier 判为 plausible 的问题
 review --no-verify              # 跳过 verifier，用于对比效果
 review -v                       # 显示工具调用、被丢弃的候选和验证依据
+review --log-file calls.jsonl   # 把每次模型调用（发送的消息、完整回复、用量）记到 JSONL 文件
 review --lens logic,security    # 只跑指定视角（M2）
 ```
 

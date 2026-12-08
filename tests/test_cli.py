@@ -59,6 +59,22 @@ def test_json_output(repo: Path, use_fake, capsys):
     assert data["usage"]["requests"] == 4
 
 
+def test_log_file_records_every_request(repo: Path, use_fake, tmp_path: Path, capsys):
+    llm = use_fake(responder([finding(3)]))
+    log = tmp_path / "logs" / "review.jsonl"
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "--json", "-q", "--log-file", str(log)]) == 1
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == len(llm.calls) == json.loads(capsys.readouterr().out)["usage"]["requests"]
+    assert [c["stage"] for c in calls] == ["reviewer", "reviewer", "verifier"]
+
+
+def test_unwritable_log_file_stops_before_any_call(repo: Path, use_fake, tmp_path: Path, capsys):
+    llm = use_fake(responder([finding(3)]))
+    (tmp_path / "taken").write_text("")
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--log-file", str(tmp_path / "taken" / "x")]) == 2
+    assert llm.calls == [] and "打不开调用日志" in capsys.readouterr().err
+
+
 def test_plausible_hidden_unless_asked(repo: Path, use_fake, capsys):
     use_fake(responder([finding(3, summary="循环越界")], verdicts={3: "plausible"}))
     assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"]) == 0

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from conftest import FakeLLM, raw_tool_turn, scripted, text_turn, tool_turn
@@ -104,3 +105,41 @@ def test_max_turns_length_and_errors(repo: Path):
     failing = FakeLLM(scripted(LLMError("http_500", "boom")))
     result = run_agent(failing, spec(repo))
     assert result.status == "error" and "boom" in result.error
+
+
+def test_every_tool_call_is_recorded(repo: Path):
+    bad = dict(FINDING, severity="critical")
+    llm = FakeLLM(scripted(
+        tool_turn(
+            ("read_file", {"path": "src/missing.ts", "start_line": 1, "end_line": 5}),
+            ("read_file", {"path": "src/calc.ts", "start_line": 1, "end_line": 20}),
+        ),
+        text_turn("看完了"),
+        raw_tool_turn("grep", "{broken json"),
+        tool_turn((SUBMIT_FINDINGS, {"findings": [bad]})),
+        tool_turn((SUBMIT_FINDINGS, {"findings": [FINDING]})),
+    ))
+    s = spec(repo)
+    s.registry.max_output_chars = 200
+    result = run_agent(llm, s)
+    assert result.status == "ok" and result.tool_calls == len(result.calls) == 5
+
+    missing, calc, grep, rejected, accepted = result.calls
+    # the nudge turn (2) made no call
+    assert [c.turn for c in result.calls] == [1, 1, 3, 4, 5]
+    assert missing.name == "read_file" and json.loads(missing.arguments)["path"] == "src/missing.ts"
+    assert missing.error.startswith("Error:") and not missing.truncated
+    assert calc.error == "" and calc.truncated
+    # output_chars is what the model got: the cut text plus the truncation note
+    assert 200 < calc.output_chars == len(llm.calls[1]["messages"][4]["content"])
+    assert grep.arguments == "{broken json" and grep.error.startswith("Error: 参数不合法")
+    assert rejected.name == SUBMIT_FINDINGS and "参数不符合要求" in rejected.error
+    assert accepted.error == "" and accepted.output_chars == len("已收到。")
+
+
+def test_calls_are_recorded_when_turns_run_out(repo: Path):
+    looping = FakeLLM(lambda m, t: tool_turn(("list_files", {"path_glob": "src/*"})))
+    result = run_agent(looping, spec(repo, max_turns=3))
+    assert result.status == "max_turns"
+    assert [(c.turn, c.name, c.error) for c in result.calls] == [(1, "list_files", ""), (2, "list_files", ""),
+                                                                  (3, "list_files", "")]
