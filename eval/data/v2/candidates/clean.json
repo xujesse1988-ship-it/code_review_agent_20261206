@@ -1,0 +1,526 @@
+{
+  "repo_heads": {
+    "eval/repos/harbor_ledger": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+    "eval/repos/orbit_forge": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe"
+  },
+  "generated": "2026-12-08",
+  "instructions": "把要用的候选改成 \"keep\": true。days_observed 是之后还有多少天的历史，越短标注越弱；files_fixed_later 是之后被修复提交改过的文件（改的不是这个提交的行）。改完运行 python -m eval.build_dataset --repo <repo> --finalize。",
+  "candidates": [
+    {
+      "id": "clean-682eb3b",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "682eb3bcd91e8ecd0624eb8bec501223de4c7a8f",
+        "date": "2026-11-09",
+        "subject": "feat(workspace): 实现多租户工作区管理与成员角色服务"
+      },
+      "paths": [
+        "server/modules/workspace/repository.ts",
+        "server/modules/workspace/service.ts",
+        "server/modules/workspace/types.ts"
+      ],
+      "diff_lines": 337,
+      "days_observed": 21,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-507179e",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "507179e9473ac1701d9848a2cab2fa90dd600341",
+        "date": "2026-11-10",
+        "subject": "feat(audit): 新增敏感权限与账务变更审计日志模块"
+      },
+      "paths": [
+        "server/modules/audit/repository.ts",
+        "server/modules/audit/service.ts",
+        "server/modules/audit/types.ts"
+      ],
+      "diff_lines": 206,
+      "days_observed": 20,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-b43eb84",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "b43eb84b5e63216fe8b7a3cd995738b0cf3bde4f",
+        "date": "2026-11-12",
+        "subject": "feat(auth): 支持只读服务账号短期令牌签发与最近活跃记录"
+      },
+      "paths": [
+        "server/modules/auth/service-tokens.ts"
+      ],
+      "diff_lines": 158,
+      "days_observed": 18,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-b7d0078",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "b7d00787616edde4ebc948c0cce2de523b3ae4f0",
+        "date": "2026-11-13",
+        "subject": "feat(wallet): 新增过期预授权冻结单自动扫描释放服务"
+      },
+      "paths": [
+        "server/modules/wallet/expiry-sweeper.ts"
+      ],
+      "diff_lines": 70,
+      "days_observed": 17,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-85887de",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "85887dea8db25512b41e4f36b7acd44910b150a2",
+        "date": "2026-11-15",
+        "subject": "feat(client): 实现客户端 HTTP 传输层与带过期控制的 QueryCache"
+      },
+      "paths": [
+        "client/http-client.ts",
+        "client/query-cache.ts"
+      ],
+      "diff_lines": 204,
+      "days_observed": 15,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-2b955e3",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "2b955e3f18602c0471e03df7b619f71ca0a45c5d",
+        "date": "2026-11-17",
+        "subject": "refactor(pricing): 抽离高精度微美分换算与按比例分摊余数算法"
+      },
+      "paths": [
+        "server/modules/pricing/money.ts"
+      ],
+      "diff_lines": 65,
+      "days_observed": 13,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-9853624",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "9853624e6bce3048e33dfa0aadf5f05c15ca9f37",
+        "date": "2026-11-18",
+        "subject": "feat(pricing): 新增计费套餐历史版本快照归档与只读查询"
+      },
+      "paths": [
+        "server/modules/pricing/plan-history.ts"
+      ],
+      "diff_lines": 126,
+      "days_observed": 12,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-4502f40",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "4502f404c52161cfaba5ee329f053e8a62d93105",
+        "date": "2026-11-20",
+        "subject": "feat(metering): 支持工作区配额预警阈值配置与触发状态评估"
+      },
+      "paths": [
+        "server/modules/metering/quota-alerts.ts"
+      ],
+      "diff_lines": 138,
+      "days_observed": 10,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-0e1b43a",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "0e1b43a9fe7101ec9d194354dc14b25b4cbe94a9",
+        "date": "2026-11-22",
+        "subject": "feat(workspace): 实现成员邀请链接有效期校验与过期清理任务"
+      },
+      "paths": [
+        "server/modules/workspace/invitations.ts"
+      ],
+      "diff_lines": 171,
+      "days_observed": 8,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-6fa68f9",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "6fa68f9216193a9e8d5e4d2aa8f523661b14513d",
+        "date": "2026-11-24",
+        "subject": "feat(invoice): 支持账单结算前无副作用费用试算预览接口"
+      },
+      "paths": [
+        "server/modules/invoice/preview.ts"
+      ],
+      "diff_lines": 59,
+      "days_observed": 6,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-4e654fa",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "4e654fa0aebd31f87acf944d8a0fb3a53fe0a004",
+        "date": "2026-11-26",
+        "subject": "feat(wallet): 实现钱包总账余额与流水明细日终对账校验器"
+      },
+      "paths": [
+        "server/modules/wallet/reconciler.ts"
+      ],
+      "diff_lines": 85,
+      "days_observed": 4,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-93e4c21",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "93e4c21fa11d2a2357abc793a9104902244121c7",
+        "date": "2026-11-27",
+        "subject": "refactor(client): 抽离幂等请求自动退避重试策略组件"
+      },
+      "paths": [
+        "client/retry-policy.ts"
+      ],
+      "diff_lines": 83,
+      "days_observed": 3,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-b050532",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "b050532b4e35ef7fef9c8dbc60740ded746ad60b",
+        "date": "2026-11-29",
+        "subject": "feat(webhook): 支持按通配符事件模式匹配订阅端点"
+      },
+      "paths": [
+        "server/modules/webhook/matcher.ts"
+      ],
+      "diff_lines": 26,
+      "days_observed": 1,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-fd2e8a1",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "fd2e8a12f6cd5d34748491905a25f9cf42226278",
+        "date": "2026-11-29",
+        "subject": "refactor(http): 新增统一请求体字节上限与字段校验辅助函数"
+      },
+      "paths": [
+        "server/shared/validator.ts"
+      ],
+      "diff_lines": 74,
+      "days_observed": 1,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-55dbbda",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "date": "2026-11-30",
+        "subject": "feat(client): 新增 Webhook 投递历史查询与死信手动重放客户端 SDK"
+      },
+      "paths": [
+        "client/webhook-sdk.ts"
+      ],
+      "diff_lines": 47,
+      "days_observed": 0,
+      "files_fixed_later": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "clean-53a1a32",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "53a1a32bae56924a06f6deaaf9aaaccc98ee43ec",
+        "date": "2026-11-12",
+        "subject": "feat(projects): 实现项目审计日志记录与按操作类型查询服务"
+      },
+      "paths": [
+        "src/orbit_forge/projects/__init__.py",
+        "src/orbit_forge/projects/audit.py"
+      ],
+      "diff_lines": 122,
+      "days_observed": 21,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-5aaa1e6",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "5aaa1e61663d3e2179bbffe163115a79a84b6171",
+        "date": "2026-11-13",
+        "subject": "feat(dag): 新增矩阵参数展开预处理器"
+      },
+      "paths": [
+        "src/orbit_forge/dag/matrix.py"
+      ],
+      "diff_lines": 79,
+      "days_observed": 20,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-aee9c59",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "aee9c59f525126377c2e3a2e9061f14263137de7",
+        "date": "2026-11-15",
+        "subject": "refactor(db): 封装参数化批量查询与只读事务上下文辅助工具"
+      },
+      "paths": [
+        "src/orbit_forge/db/helpers.py"
+      ],
+      "diff_lines": 55,
+      "days_observed": 18,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-f0b471d",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "f0b471df48c3615865f2fee6fcdc84be44b1b2c8",
+        "date": "2026-11-17",
+        "subject": "feat(workers): 支持基于标签选择器的节点能力匹配算法"
+      },
+      "paths": [
+        "src/orbit_forge/workers/matcher.py"
+      ],
+      "diff_lines": 51,
+      "days_observed": 16,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-c82b667",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "c82b667c42faa8a086e5150559f9e232de3280d8",
+        "date": "2026-11-19",
+        "subject": "feat(projects): 新增项目级单日运行配额与单流水线最大步骤数限制"
+      },
+      "paths": [
+        "src/orbit_forge/projects/quotas.py"
+      ],
+      "diff_lines": 69,
+      "days_observed": 14,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-101092f",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "101092fa8678ff3c85f9a9c59f2e58d880f236ce",
+        "date": "2026-11-21",
+        "subject": "feat(artifacts): 新增制品清单确定性签名摘要生成模块"
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/manifest.py"
+      ],
+      "diff_lines": 59,
+      "days_observed": 12,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-48aec19",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "48aec19a7d79ced2eed5768e55becaf42ea775de",
+        "date": "2026-11-23",
+        "subject": "feat(runs): 实现流水线运行成功率、排队耗时与分位数统计服务"
+      },
+      "paths": [
+        "src/orbit_forge/runs/metrics.py"
+      ],
+      "diff_lines": 97,
+      "days_observed": 10,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-eef1efb",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "eef1efbc652bb95569035ebbc069cc70aefbef6a",
+        "date": "2026-11-25",
+        "subject": "feat(schedules): 支持维护静默期窗口跳过自动调度"
+      },
+      "paths": [
+        "src/orbit_forge/schedules/blackout.py"
+      ],
+      "diff_lines": 57,
+      "days_observed": 8,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-6bf61da",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "6bf61da0667807415476f5e0f55f582f1764042e",
+        "date": "2026-11-26",
+        "subject": "refactor(dag): 抽离稳定拓扑优先级排序器保证同层步骤确定性执行顺序"
+      },
+      "paths": [
+        "src/orbit_forge/dag/ordering.py"
+      ],
+      "diff_lines": 37,
+      "days_observed": 7,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-d32b555",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "d32b5553aac7cd14eac7265b870ebacc491383e3",
+        "date": "2026-11-28",
+        "subject": "feat(runs): 支持基于失败运行快照仅重跑失败及下游步骤"
+      },
+      "paths": [
+        "src/orbit_forge/runs/rerun.py"
+      ],
+      "diff_lines": 124,
+      "days_observed": 5,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-aead4e7",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "aead4e711e7af4568543cdfb7cb97e5b6c7e5c41",
+        "date": "2026-11-29",
+        "subject": "feat(workers): 新增离线失联节点健康度巡检与状态标记服务"
+      },
+      "paths": [
+        "src/orbit_forge/workers/health.py"
+      ],
+      "diff_lines": 137,
+      "days_observed": 4,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-96ab264",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "96ab264d7c548d86999cab87d433a2092f6c63b0",
+        "date": "2026-12-01",
+        "subject": "refactor(shared): 统一请求追踪上下文与结构化错误响应构造"
+      },
+      "paths": [
+        "src/orbit_forge/shared/tracing.py"
+      ],
+      "diff_lines": 60,
+      "days_observed": 2,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-154ce6e",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "154ce6e7e26f6517f7dd2e955c4628096b627284",
+        "date": "2026-12-01",
+        "subject": "feat(artifacts): 支持按路径通配符与内容类型检索运行制品"
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/search.py"
+      ],
+      "diff_lines": 51,
+      "days_observed": 2,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-14546c5",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "14546c5b3c7053446c6e471bc68e77a605e2bd30",
+        "date": "2026-12-02",
+        "subject": "feat(api): 新增系统健康检查、队列积压深度与活跃租约诊断端点"
+      },
+      "paths": [
+        "src/orbit_forge/api/diagnostics.py"
+      ],
+      "diff_lines": 68,
+      "days_observed": 1,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "clean-e0632cf",
+      "keep": true,
+      "note": "",
+      "commit": {
+        "sha": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "date": "2026-12-03",
+        "subject": "feat(api): 为客户端新增幂等请求指数退避重试传输包装器"
+      },
+      "paths": [
+        "src/orbit_forge/api/retry.py"
+      ],
+      "diff_lines": 73,
+      "days_observed": 0,
+      "files_fixed_later": [],
+      "repo": "eval/repos/orbit_forge"
+    }
+  ]
+}

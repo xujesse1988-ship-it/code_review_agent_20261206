@@ -14,11 +14,18 @@ at most 5 lines apart, are a candidate pair. A ``low``-effort model call then ju
 two describe the same defect. Findings the verifier refuted are matched too, so one run gives
 the recall of the final report and the recall of the reviewer's candidates.
 
-Precision needs a person: a finding that matches no gold bug may still be a real bug (the clean
-set surely holds some). Set ``"label": "real"`` or ``"label": "false"`` on such findings in the
-result file and run ``--score`` on it; until then precision is shown as a range. To correct a
-judge verdict, edit that judgment's ``verdict`` to ``same`` or ``different``. A label also
-overrides the judge for that finding's precision.
+Precision needs a label on every finding that matches no gold bug: it may still be a real bug
+(the clean set surely holds some). Set ``"label"`` on such findings in the result file and run
+``--score`` on it; until then precision is shown as a range. ``real`` and ``false`` count for
+precision; ``unclear`` (the claim depends on behaviour nothing specifies) is left out of it and
+counted on its own. In the v2 data the label comes from a reproduction test (python -m eval.repro),
+whose path may be kept in the finding's ``"repro"``. To correct a judge verdict, edit that
+judgment's ``verdict`` to ``same`` or ``different``. A label also overrides the judge for that
+finding's precision.
+
+Recall, precision and the false findings per clean sample come with a 95% interval (Wilson for the
+proportions, a normal approximation for the mean), so that a difference can be told from noise on a
+small set. The runs of one sample count as one sample, not as independent draws.
 
 One review of the same sample can differ from the next, so ``--repeat N`` reviews every sample N
 times. Each review is its own record (``run`` 1..N); recall and precision pool all of them, which
@@ -47,6 +54,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import random
 import statistics
@@ -56,7 +64,7 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Literal
 
 from pydantic import Field
@@ -87,7 +95,7 @@ JUDGE_EFFORT = "low"
 JUDGE_MAX_TURNS = 2
 JUDGE_MAX_TOKENS = 8_000
 HITS = ("same", "location_only")  # judgment verdicts that count as a hit
-LABELS = ("real", "false")
+LABELS = ("real", "false", "unclear")
 JUDGMENT_NAMES = {"same": "同一缺陷", "different": "不是同一个", "location_only": "只按位置", "error": "判定失败"}
 
 # Rough cost of one review, for --dry-run: the 2026-12-07 runs averaged $0.16 (max $0.37).
@@ -153,17 +161,17 @@ def pick(samples: list[dict[str, Any]], *, ids: list[str] | None = None, limit: 
 
 
 def sample_root(sample: dict[str, Any], repo: Path | None) -> Path:
-    """The repository that holds the sample's commit."""
+    """The repository that holds the sample's commit: its ``repo`` field, else ``--repo`` (older data)."""
     if sample.get("repo"):
         where = PROJECT_ROOT / sample["repo"]
         try:
             return repo_root(where)
         except GitError as exc:
-            raise DataError(
-                f"{sample['id']}：打不开工作副本 {where}。运行 python -m eval.inject_bugs --repo <repo> --restore"
-            ) from exc
+            hint = ("运行 python -m eval.inject_bugs --repo <repo> --restore" if sample["dataset"] == "injected"
+                    else "运行 python -m eval.sanitize_repos 生成它")
+            raise DataError(f"{sample['id']}：打不开仓库 {where}。{hint}") from exc
     if repo is None:
-        raise DataError(f"{sample['id']}：history 和 clean 样本需要 --repo 指明 smash_mate 的位置")
+        raise DataError(f"{sample['id']}：样本没有 repo 字段，需要用 --repo 指明仓库（如 smash_mate）")
     return repo_root(repo)
 
 
@@ -326,6 +334,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
         "id": sample["id"],
         "run": run,
         "dataset": sample["dataset"],
+        "repo": sample.get("repo"),
         "split": sample["split"],
         "commit": sample["commit"],
         "paths": sample["paths"],
@@ -436,7 +445,8 @@ def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[s
 
 
 def truth(record: dict[str, Any], i: int) -> str:
-    """Whether finding ``i`` is a real problem: "real", "false" or "unknown" (waiting for a person)."""
+    """Whether finding ``i`` is a real problem: "real", "false", "unclear" (left out of precision)
+    or "unknown" (waiting for a label)."""
     label = record["findings"][i].get("label")
     if label in LABELS:
         return label
@@ -498,6 +508,105 @@ def reviewer_stats(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+Z95 = 1.96  # two-sided 95%
+
+
+def wilson(k: float, n: float) -> list[float] | None:
+    """95% Wilson interval of a proportion k/n; k and n may be fractional (see interval)."""
+    if n <= 0:
+        return None
+    p = k / n
+    d = 1 + Z95 ** 2 / n
+    centre = (p + Z95 ** 2 / (2 * n)) / d
+    half = Z95 * math.sqrt(p * (1 - p) / n + Z95 ** 2 / (4 * n * n)) / d
+    return [round(max(0.0, centre - half), 3), round(min(1.0, centre + half), 3)]
+
+
+def interval(k: int, n: int, runs_per_sample: float) -> list[float] | None:
+    """The interval of k/n where each sample was reviewed ``runs_per_sample`` times on average: the
+    runs of one sample are not independent, so the counts are scaled back to one run per sample."""
+    return wilson(k / runs_per_sample, n / runs_per_sample)
+
+
+def false_per_sample(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Findings labelled false per sample (each sample's runs averaged), with a 95% interval
+    (normal approximation over samples). No interval while some reported finding waits for a label."""
+    per: defaultdict[str, list[int]] = defaultdict(list)
+    pending = False
+    for r in records:
+        n = 0
+        for i, f in enumerate(r["findings"]):
+            if f["stage"] == "reported":
+                t = truth(r, i)
+                n += t == "false"
+                pending = pending or t == "unknown"
+        per[r["id"]].append(n)
+    values = [sum(v) / len(v) for v in per.values()]
+    mean = sum(values) / len(values) if values else None
+    ci = None
+    if len(values) >= 2 and not pending:
+        half = Z95 * statistics.stdev(values) / math.sqrt(len(values))
+        ci = [round(max(0.0, mean - half), 3), round(mean + half, 3)]
+    return {"false_per_sample": None if mean is None else round(mean, 3), "false_per_sample_ci": ci}
+
+
+def _runs_per_sample(records: list[dict[str, Any]]) -> float:
+    return len(records) / max(1, len({r["id"] for r in records}))
+
+
+def precision(counts: Counter[str] | dict[str, int]) -> dict[str, float | None]:
+    """Precision over the reported findings that count: ``unclear`` ones are left out. The range
+    puts every finding still waiting for a label first among the false, then among the real."""
+    decided = counts.get("reported", 0) - counts.get("unclear", 0)
+    real, unknown = counts.get("real", 0), counts.get("unknown", 0)
+    return {"precision_low": _ratio(real, decided), "precision_high": _ratio(real + unknown, decided)}
+
+
+def precision_ci(counts: Counter[str] | dict[str, int], runs_per_sample: float) -> list[float] | None:
+    """95% interval of the precision, once no reported finding waits for a label."""
+    if counts.get("unknown", 0):
+        return None
+    return interval(counts.get("real", 0), counts.get("reported", 0) - counts.get("unclear", 0), runs_per_sample)
+
+
+def repo_name(record: dict[str, Any]) -> str | None:
+    """The project a record's sample comes from: eval/repos/x and eval/workspace/x are both x."""
+    return PurePosixPath(record["repo"]).name if record.get("repo") else None
+
+
+def repo_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recall and precision per project, when the records come from more than one."""
+    names = {repo_name(r) for r in records} - {None}
+    if len(names) < 2:
+        return {}
+    out = {}
+    for name in sorted(names):
+        recs = [r for r in records if repo_name(r) == name]
+        bugs = hit = 0
+        logic = logic_hit = 0
+        counts: Counter[str] = Counter()
+        for r in recs:
+            hits = bug_hits(r)
+            for b in r["bugs"]:
+                reported = hits[b["id"]][0]
+                bugs += 1
+                hit += reported
+                if b.get("category", "logic") == "logic" and not b.get("operator"):
+                    logic += 1
+                    logic_hit += reported
+            for i, f in enumerate(r["findings"]):
+                if f["stage"] == "reported":
+                    counts["reported"] += 1
+                    counts[truth(r, i)] += 1
+        rps = _runs_per_sample(recs)
+        out[name] = {"samples": len({r["id"] for r in recs}), "bugs": bugs, "hit": hit,
+                     "recall_ci": interval(hit, bugs, rps),
+                     "history_logic": logic, "history_logic_hit": logic_hit,
+                     "history_logic_ci": interval(logic_hit, logic, rps),
+                     "findings": dict(counts), **precision(counts), "precision_ci": precision_ci(counts, rps)}
+    return out
+
+
 def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
     """Metrics per dataset and overall, from the stored records alone (no API calls)."""
     out: dict[str, Any] = {"datasets": {}}
@@ -538,6 +647,10 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
             _add_usage(review_usage, r["usage"])
             _add_usage(judge_usage, r["judge_usage"])
         reported = f_count["reported"]
+        rps = _runs_per_sample(recs)
+        for k in ("category", "operator"):
+            for c in groups[k].values():
+                c["recall_ci"] = interval(c["hit"], c["bugs"], rps)  # type: ignore[assignment]
         out["datasets"][name] = {
             "samples": len({r["id"] for r in recs}),
             "runs": len(recs),
@@ -546,6 +659,7 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
             "hit": hit,
             "hit_candidates": hit_cand,
             "recall": _ratio(hit, bugs),
+            "recall_ci": interval(hit, bugs, rps),
             "recall_candidates": _ratio(hit_cand, bugs),
             "by_category": {k: dict(v) for k, v in sorted(groups["category"].items())},
             "by_operator": {k: dict(v) for k, v in sorted(groups["operator"].items())},
@@ -553,6 +667,7 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
                 "reported": reported,
                 "real": f_count["real"],
                 "false": f_count["false"],
+                "unclear": f_count["unclear"],
                 "unknown": f_count["unknown"],
                 "refuted": f_count["refuted"],
                 "refuted_real": f_count["refuted_real"],
@@ -560,17 +675,19 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
                 "plausible_real": f_count["plausible_real"],
                 "per_sample": round(reported / len(recs), 2),
             },
-            "precision_low": _ratio(f_count["real"], reported),
-            "precision_high": _ratio(f_count["real"] + f_count["unknown"], reported),
+            **precision(f_count),
+            "precision_ci": precision_ci(f_count, rps),
+            **false_per_sample(recs),
             "verifier_incomplete": sum(r["verifier_incomplete"] for r in recs),
         }
     totals = Counter()
     for d in out["datasets"].values():
-        for k in ("reported", "real", "false", "unknown"):
+        for k in ("reported", "real", "false", "unclear", "unknown"):
             totals[k] += d["findings"][k]
     out["findings"] = dict(totals)
-    out["precision_low"] = _ratio(totals["real"], totals["reported"])
-    out["precision_high"] = _ratio(totals["real"] + totals["unknown"], totals["reported"])
+    out.update(precision(totals))
+    out["precision_ci"] = precision_ci(totals, _runs_per_sample(records))
+    out["repos"] = repo_metrics(records)
     out["judgments"] = dict(judge_verdicts)
     out["reviewer"] = reviewer_stats(records)
     for name, d in out["datasets"].items():
@@ -593,6 +710,14 @@ def _pct(x: float | None) -> str:
 
 def _recall(hit: int, bugs: int) -> str:
     return f"{hit}/{bugs} {_pct(_ratio(hit, bugs)):>4}"
+
+
+def _ci(ci: list[float] | None) -> str:
+    return "" if not ci else f"[{ci[0]:.0%}–{ci[1]:.0%}]"
+
+
+def _recall_ci(hit: int, bugs: int, ci: list[float] | None) -> str:
+    return f"{_recall(hit, bugs):<10}{_ci(ci)}"
 
 
 def _per(x: float | None, n: int) -> float | None:
@@ -655,28 +780,47 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
     if missing:
         lines.append(f"还有 {len(missing)} {unit}没有跑。用 --resume 继续。")
 
-    lines += ["", "召回" + " " * 20 + "最终报告     reviewer 候选（含被驳回的）"]
+    lines += ["", "召回" + " " * 20 + "最终报告（95% 区间）    reviewer 候选（含被驳回的）"]
     for name, d in metrics["datasets"].items():
         if not d["bugs"]:
             continue
-        lines.append(f"  {name:<22}{_recall(d['hit'], d['bugs']):<13}{_recall(d['hit_candidates'], d['bugs'])}")
+        shown = _recall_ci(d["hit"], d["bugs"], d.get("recall_ci"))
+        lines.append(f"  {name:<22}{shown:<24}{_recall(d['hit_candidates'], d['bugs'])}")
         sub = d["by_operator"] if d["by_operator"] else d["by_category"]
         if len(sub) > 1 or d["by_operator"]:
             for k, c in sub.items():
-                lines.append(f"    {k:<20}{_recall(c['hit'], c['bugs']):<13}{_recall(c['hit_candidates'], c['bugs'])}")
+                shown = _recall_ci(c["hit"], c["bugs"], c.get("recall_ci"))
+                lines.append(f"    {k:<20}{shown:<24}{_recall(c['hit_candidates'], c['bugs'])}")
 
     f = metrics["findings"]
+    unclear = f"，判为 unclear（不计入精度）{f['unclear']} 条" if f.get("unclear") else ""
     lines += ["", f"报告的问题：共 {f.get('reported', 0)} 条，命中标准答案或判为真 {f.get('real', 0)} 条，"
-                  f"判为误报 {f.get('false', 0)} 条，待人工判定 {f.get('unknown', 0)} 条"]
+                  f"判为误报 {f.get('false', 0)} 条{unclear}，待人工判定 {f.get('unknown', 0)} 条"]
     if f.get("reported"):
         lo, hi = metrics["precision_low"], metrics["precision_high"]
-        lines.append(f"  精度 {_pct(lo)}" if lo == hi else f"  精度 {_pct(lo)}–{_pct(hi)}（待判定的全算误报 / 全算真）")
+        lines.append(f"  精度 {_pct(lo)}" + (f"，95% 区间 {_ci(metrics['precision_ci'])}" if metrics.get("precision_ci") else "")
+                     if lo == hi else f"  精度 {_pct(lo)}–{_pct(hi)}（待判定的全算误报 / 全算真）")
     for name, d in metrics["datasets"].items():
         df = d["findings"]
+        uc = f"、unclear {df['unclear']}" if df.get("unclear") else ""
         lines.append(
-            f"  {name:<10}{df['reported']} 条（每个样本 {df['per_sample']}）：真 {df['real']}、误报 {df['false']}、"
+            f"  {name:<10}{df['reported']} 条（每个样本 {df['per_sample']}）：真 {df['real']}、误报 {df['false']}{uc}、"
             f"待判定 {df['unknown']}"
         )
+        if name == "clean" and d.get("false_per_sample_ci"):
+            lo_fp, hi_fp = d["false_per_sample_ci"]
+            lines.append(f"            每个样本误报 {d['false_per_sample']:.2f}，95% 区间 [{lo_fp:.2f}–{hi_fp:.2f}]")
+    repos = metrics.get("repos") or {}
+    if repos:
+        lines += ["", "按仓库：" + " " * 14 + "召回（全部）            history logic 召回      精度"]
+        for name, d in repos.items():
+            everything = _recall_ci(d["hit"], d["bugs"], d.get("recall_ci")) if d["bugs"] else "—"
+            logic = (_recall_ci(d["history_logic_hit"], d["history_logic"], d.get("history_logic_ci"))
+                     if d["history_logic"] else "—")
+            prec = (_precision(d) + (f" {_ci(d.get('precision_ci'))}" if d.get("precision_ci") else "")
+                    if d["findings"].get("reported") else "—")
+            lines.append(f"  {name:<20}{everything:<24}{logic:<24}{prec}")
+        lines.append("")
     total = lambda k: sum(d["findings"].get(k, 0) for d in metrics["datasets"].values())  # noqa: E731
     unverified = sum(d["verifier_incomplete"] for d in metrics["datasets"].values())
     if cfg["verify"]:
@@ -720,7 +864,7 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
     pending = [(rec, i, fd) for rec in records for i, fd in enumerate(rec["findings"])
                if fd["stage"] == "reported" and truth(rec, i) == "unknown"]
     if pending:
-        lines += ["", f"待人工判定（{len(pending)} 条）：在结果文件里给这些 finding 填 \"label\": \"real\" 或 \"false\"，"
+        lines += ["", f"待人工判定（{len(pending)} 条）：在结果文件里给这些 finding 填 \"label\"（real、false 或 unclear），"
                       "再运行 python -m eval.run --score <结果文件>"]
         for rec, i, fd in pending[:20]:
             lines.append(f"  {run_name(rec, repeat)} findings[{i}] {fd['file']}:{fd['line']} {fd['summary'][:80]}")
@@ -867,7 +1011,10 @@ def label_problems(doc: dict[str, Any]) -> list[str]:
         name = run_name(r, repeat)
         for i, f in enumerate(r["findings"]):
             if f.get("label") not in (None, *LABELS):
-                problems.append(f"{name} findings[{i}]：label 只能是 real、false 或 null，现在是 {f.get('label')!r}")
+                problems.append(f"{name} findings[{i}]：label 只能是 real、false、unclear 或 null，现在是 {f.get('label')!r}")
+            repro = f.get("repro")
+            if repro is not None and (not isinstance(repro, str) or not (PROJECT_ROOT / repro).is_file()):
+                problems.append(f"{name} findings[{i}]：repro 应是复现测试的路径（相对本项目），找不到 {repro!r}")
         for j in r["judgments"]:
             if j["verdict"] not in ("same", "different", "location_only", "error"):
                 problems.append(f"{name} 的判定 {j['bug']}：verdict 只能是 same 或 different，现在是 {j['verdict']!r}")
@@ -891,7 +1038,8 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例：\n"
-            "  python -m eval.run --repo ../smash_mate --split train --limit 10   # 调 prompt 时先跑 10 个样本\n"
+            "  python -m eval.run --dataset eval/data/v2 --split train            # v2：harbor_ledger 和 orbit_forge\n"
+            "  python -m eval.run --repo ../smash_mate --split train --limit 10   # smash_mate 冒烟测试\n"
             "  python -m eval.run --repo ../smash_mate --split train              # 全部 train 样本\n"
             "  python -m eval.run --repo ../smash_mate --split train --no-verify  # 对比 verifier 的作用\n"
             "  python -m eval.run --repo ../smash_mate --ids history-0daf0ba --repeat 3   # 看同一个样本几次结果是否一致\n"
@@ -900,10 +1048,12 @@ def build_parser() -> argparse.ArgumentParser:
             "  python -m eval.run --reverify eval/results/<文件>.json               # 改了 verifier：只重跑 verifier 复核同一批候选\n"
         ),
     )
-    p.add_argument("--repo", type=Path, help="smash_mate 仓库（history 和 clean 样本在这里审查）")
-    p.add_argument("--dataset", type=Path, default=DATA_DIR, help="数据集目录，默认 eval/data")
+    p.add_argument("--repo", type=Path,
+                   help="样本没有 repo 字段时（smash_mate 的旧数据）history 和 clean 样本所在的仓库")
+    p.add_argument("--dataset", type=Path, default=DATA_DIR,
+                   help="数据集目录，默认 eval/data（smash_mate）；v2 用 eval/data/v2")
     p.add_argument("--split", choices=SPLITS, default="train", help="默认 train；最终结论只看 test")
-    p.add_argument("--datasets", default=",".join(DATASETS), help="逗号分隔，默认三个都跑")
+    p.add_argument("--datasets", help="逗号分隔；默认 history 和 clean，数据集目录里有 injected.jsonl 时也跑 injected（v2 没有）")
     p.add_argument("--limit", type=int, help="只跑这么多个样本（各数据集轮流取，每次取到的相同）")
     p.add_argument("--ids", nargs="+", metavar="ID", help="只跑这些样本")
     p.add_argument("--repeat", type=int, default=1, metavar="N",
@@ -1039,7 +1189,10 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         else:
             if args.repeat < 1:
                 raise DataError("--repeat 至少是 1")
-            datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+            if args.datasets is None:  # injected is optional: v2 has none
+                datasets = [d for d in DATASETS if d != "injected" or (args.dataset / "injected.jsonl").exists()]
+            else:
+                datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
             unknown = [d for d in datasets if d not in DATASETS]
             if unknown:
                 raise DataError(f"没有这些数据集：{', '.join(unknown)}（可选 {', '.join(DATASETS)}）")

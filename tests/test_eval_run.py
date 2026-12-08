@@ -99,11 +99,14 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
 
     h = m["history"]
     assert (h["bugs"], h["hit"], h["hit_candidates"]) == (2, 1, 2)  # fix1-2 only found by a refuted finding
-    assert h["findings"] == {"reported": 2, "real": 1, "false": 0, "unknown": 1, "refuted": 1, "refuted_real": 1,
+    assert h["findings"] == {"reported": 2, "real": 1, "false": 0, "unclear": 0, "unknown": 1, "refuted": 1,
+                             "refuted_real": 1,
                              "plausible": 0, "plausible_real": 0, "per_sample": 2.0}
     assert [f["stage"] for f in doc["samples"][0]["findings"]] == ["reported", "refuted", "reported"]  # reviewer order
     assert (h["precision_low"], h["precision_high"]) == (0.5, 1.0)
-    assert m["injected"]["by_operator"] == {"off_by_one": {"bugs": 1, "hit": 1, "hit_candidates": 1}}
+    assert m["injected"]["by_operator"] == {"off_by_one": {"bugs": 1, "hit": 1, "hit_candidates": 1,
+                                                           "recall_ci": [0.207, 1.0]}}
+    assert h["recall_ci"] == er.wilson(1, 2) == [0.095, 0.905]
     assert m["clean"]["findings"]["unknown"] == 1 and m["clean"]["recall"] is None
     # judged only pairs within 5 lines: history 3/fix1-1, 9/fix1-2, 13/fix1-2; injected 3/m1-1
     assert doc["metrics"]["judgments"] == {"same": 3, "different": 1}
@@ -139,7 +142,7 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
     assert "i <= items.length" in script.show_results["buggy"]
 
     report = capsys.readouterr().out
-    assert "  history" + " " * 15 + "1/2  50%" + " " * 5 + "2/2 100%" in report
+    assert "  history" + " " * 15 + "1/2  50%  [10%–90%]" + " " * 5 + "2/2 100%" in report
     assert "被误杀" in report and "待人工判定（3 条）" in report
     assert "reviewer：完成 3/3，用满 30 轮仍未提交 0 个；轮数中位 2（history 2、clean 2、injected 2）" in report
 
@@ -180,6 +183,79 @@ def test_score_uses_labels_and_corrected_judgments(data: Path, repo: Path, tmp_p
     out.write_text(json.dumps(doc))
     assert er.main(["--score", str(out)]) == er.EXIT_ERROR
     assert "label 只能是" in capsys.readouterr().err
+
+
+def test_unclear_is_left_out_of_precision(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    run(data, out, repo, Script())
+    doc = json.loads(out.read_text())
+    hist = doc["samples"][0]
+    line13 = next(i for i, f in enumerate(hist["findings"]) if f["line"] == 13)
+    hist["findings"][line13]["label"] = "unclear"
+    doc["samples"][1]["findings"][0]["label"] = "false"
+    inj = doc["samples"][2]
+    inj["findings"][next(i for i, f in enumerate(inj["findings"]) if f["line"] == 13)]["label"] = "real"
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+
+    assert er.main(["--score", str(out)]) == er.EXIT_OK
+    m = json.loads(out.read_text())["metrics"]
+    assert m["datasets"]["history"]["findings"]["unclear"] == 1
+    # 5 reported: history 3 (gold) and 13 (unclear), clean 17 (false), injected 3 (gold) and 13 (real)
+    assert m["findings"] == {"reported": 5, "real": 3, "false": 1, "unclear": 1, "unknown": 0}
+    assert m["precision_low"] == m["precision_high"] == 3 / 4
+    assert m["precision_ci"] == er.wilson(3, 4)
+    assert m["datasets"]["history"]["precision_low"] == 1.0
+    report = capsys.readouterr().out
+    assert "判为 unclear（不计入精度）1 条" in report and "精度 75%，95% 区间 [30%–95%]" in report
+    assert "每个样本误报 1.00" not in report  # one clean sample: no interval
+
+
+def test_intervals_count_each_sample_once():
+    assert er.wilson(6, 9) == [0.354, 0.879]
+    assert er.wilson(0, 0) is None
+    assert er.interval(12, 18, 2.0) == er.wilson(6, 9)  # reviewed twice: still 9 bugs, not 18
+
+    def rec(sid: str, labels: list) -> dict:
+        return {"id": sid, "findings": [{"stage": "reported", "label": lab} for lab in labels], "judgments": []}
+
+    fp = er.false_per_sample([rec("a", ["false"]), rec("b", []), rec("c", ["real"])])
+    assert fp == {"false_per_sample": 0.333, "false_per_sample_ci": [0.0, 0.987]}
+    # two runs of a: 1 and 0 false findings average to 0.5
+    assert er.false_per_sample([rec("a", ["false"]), rec("a", []), rec("b", [])])["false_per_sample"] == 0.25
+    # a finding still waiting for a label: the mean is a lower bound, no interval
+    assert er.false_per_sample([rec("a", ["false"]), rec("b", [None])])["false_per_sample_ci"] is None
+
+
+def test_repro_must_name_an_existing_file(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    run(data, out, repo, Script())
+    doc = json.loads(out.read_text())
+    doc["samples"][1]["findings"][0].update(label="false", repro="eval/data/v2/repro/nowhere.test.ts")
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+    assert er.main(["--score", str(out)]) == er.EXIT_ERROR
+    assert "repro 应是复现测试的路径" in capsys.readouterr().err
+
+
+def test_repo_metrics_split_recall_and_precision_by_project():
+    def rec(sid: str, repo: str, hit: bool, labels: list[str]) -> dict:
+        findings = [{"stage": "reported", "label": lab} for lab in labels]
+        judgments = [{"finding": 0, "bug": f"{sid}-1", "verdict": "same"}] if hit else []
+        return {"id": sid, "repo": repo, "bugs": [{"id": f"{sid}-1", "category": "logic"}],
+                "findings": findings, "judgments": judgments}
+
+    records = [
+        rec("history-a", "eval/repos/harbor_ledger", True, [None, "false"]),
+        rec("history-b", "eval/repos/orbit_forge", False, ["unclear"]),
+        rec("injected-c", "eval/workspace/orbit_forge", True, [None]),
+    ]
+    records[2]["bugs"][0]["operator"] = "off_by_one"
+    m = er.repo_metrics(records)
+    assert set(m) == {"harbor_ledger", "orbit_forge"}  # the workspace clone counts as its project
+    assert (m["harbor_ledger"]["hit"], m["harbor_ledger"]["bugs"], m["harbor_ledger"]["precision_low"]) == (1, 1, 0.5)
+    orbit = m["orbit_forge"]
+    assert (orbit["hit"], orbit["bugs"], orbit["history_logic_hit"], orbit["history_logic"]) == (1, 2, 0, 1)
+    assert orbit["precision_low"] == 1.0  # the unclear finding is left out; the injected hit counts
+    assert er.repo_metrics(records[:1]) == {}  # one project: nothing to split
 
 
 def test_resume_reruns_only_unfinished(data: Path, repo: Path, tmp_path: Path):
@@ -450,3 +526,11 @@ def test_reverify_reuses_candidates_matches_and_labels(data: Path, repo: Path, t
 
     assert er.main(["--score", str(out)]) == er.EXIT_OK
     assert "src.json，共同完成的样本 2 个" in capsys.readouterr().out
+
+
+def test_a_dataset_dir_without_injected_runs_history_and_clean(data: Path, repo: Path, tmp_path: Path, capsys):
+    (data / "injected.jsonl").unlink()
+    out = tmp_path / "results" / "r.json"
+    assert er.main(["--dataset", str(data), "--repo", str(repo), "--split", "all", "--dry-run", "--out", str(out)]) == 0
+    assert "history 1、clean 1" in capsys.readouterr().err
+    assert er.main(["--dataset", str(data), "--repo", str(repo), "--datasets", "injected", "--dry-run"]) == er.EXIT_ERROR

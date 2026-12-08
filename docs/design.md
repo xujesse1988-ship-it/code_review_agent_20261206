@@ -173,6 +173,8 @@ agent 读的是不可信的代码，所以它只能读、不能写，也不能�
 
 ## Eval 方案
 
+> 2026-12-08 起，评测数据换成 harbor_ledger 和 orbit_forge（TypeScript 和 Python），设计见 [eval-v2-design.md](eval-v2-design.md)。下面以 smash_mate 为主的方案保留作记录，smash_mate 降为冒烟测试。
+
 每次改 prompt 或流程，都跑同一套 eval，用召回和精度两个数字判断好坏，不凭感觉。M1 的评测数据全部来自 smash_mate 项目（TypeScript，482 个提交，2026-04-01 至 04-18）：三类各取 15 到 20 个样本，每类按固定随机种子划出 1/3 作为测试集，调 prompt 时只看其余 2/3。M1 只有 logic 视角，所以样本只选逻辑类缺陷。
 
 | 数据集 | 怎么构造 | 测什么 | 规模与限制 |
@@ -261,7 +263,7 @@ review --lens logic,security    # 只跑指定视角（M2）
 
 **待定问题**
 
-- [ ] 主要审查哪些语言？会影响 prompt 中的示例，以及哪些问题交给 linter。
+- [x] 主要审查哪些语言？会影响 prompt 中的示例，以及哪些问题交给 linter。Python 和 TypeScript（2026-12-08 确定）。
 - [ ] diff 的行数阈值定为多少？
-- [ ] eval 样本从哪里取：自己的仓库，还是开源项目？
+- [x] eval 样本从哪里取：自己的仓库，还是开源项目？harbor_ledger 和 orbit_forge，见 [eval-v2-design.md](eval-v2-design.md)（2026-12-08 确定）。
 - [x] 召回和精度的目标值：精度 ≥ 90%；干净改动上，经人工判定后每个样本的误报 ≤ 0.3 条；history 在 test 集上的召回 ≥ 60%（2026-12-08 确定）。

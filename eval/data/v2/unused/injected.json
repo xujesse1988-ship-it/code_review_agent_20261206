@@ -1,0 +1,936 @@
+{
+  "repo_heads": {
+    "eval/workspace/harbor_ledger": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+    "eval/workspace/orbit_forge": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe"
+  },
+  "generated": "2026-12-08",
+  "instructions": "每个候选是一个植入后让测试失败的缺陷，已放进写那几行代码的提交 commit.base 的副本 commit.sha 里（在 repo 指向的工作副本中）。把要用的改成 \"keep\": true；改动若碰巧是等价的写法或只影响日志，改成 false。可以改 description。改完运行 python -m eval.build_dataset --repo <repo> --finalize。",
+  "candidates": [
+    {
+      "id": "inject-19936223",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "d7a9c73b7272a2209e5e8366ded6c8781ac4d7c7",
+        "ref": "refs/eval/injected/19936223",
+        "base": "7556ecbc556fe643c013c2353c24326b1bdacd48",
+        "date": "2026-11-19",
+        "subject": "fix(workers): 修复完成步骤漏校验租约纪元号及超时回收无限重试死循环"
+      },
+      "paths": [
+        "src/orbit_forge/workers/coordinator.py"
+      ],
+      "diff_lines": 4,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`(\"ready\" if int(row[\"attempt\"]) < int(row[\"max_retries\"]) else \"failed\", run_id, step_key),` 应为 `(\"ready\" if int(row[\"attempt\"]) <= int(row[\"max_retries\"]) else \"failed\", run_id, step_key),`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/workers/coordinator.py",
+              "start_line": 41,
+              "end_line": 41,
+              "code": [
+                "41:                     (\"ready\" if int(row[\"attempt\"]) < int(row[\"max_retries\"]) else \"failed\", run_id, step_key),"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/workers/coordinator.py",
+        "base_line": 41,
+        "head_line": 41,
+        "original": [
+          "                    (\"ready\" if int(row[\"attempt\"]) <= int(row[\"max_retries\"]) else \"failed\", run_id, step_key),"
+        ],
+        "replacement": [
+          "                    (\"ready\" if int(row[\"attempt\"]) < int(row[\"max_retries\"]) else \"failed\", run_id, step_key),"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests.test_workers.WorkerLeaseTests.test_complete_step_rejects_stale_lease_epoch",
+          "tests.test_workers.WorkerLeaseTests.test_expired_lease_with_retry_budget_requeues"
+        ]
+      }
+    },
+    {
+      "id": "inject-d89e8531",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "22be107a39db4df97798c4b9ed845c0310342c9f",
+        "ref": "refs/eval/injected/d89e8531",
+        "base": "6321e61e159866645c8461b8052cd95e529ea54e",
+        "date": "2026-11-17",
+        "subject": "fix(runs): 修复含跳过步骤的流水线无法收敛终态及重试次数上限越界问题"
+      },
+      "paths": [
+        "src/orbit_forge/runs/orchestrator.py"
+      ],
+      "diff_lines": 4,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`if step.attempt < step.max_retries:` 应为 `if step.attempt <= step.max_retries:`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/runs/orchestrator.py",
+              "start_line": 96,
+              "end_line": 96,
+              "code": [
+                "96:         if step.attempt < step.max_retries:"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/runs/orchestrator.py",
+        "base_line": 96,
+        "head_line": 96,
+        "original": [
+          "        if step.attempt <= step.max_retries:"
+        ],
+        "replacement": [
+          "        if step.attempt < step.max_retries:"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests.test_orchestrator.OrchestratorTests.test_retry_budget_allows_recovery_on_second_attempt"
+        ]
+      }
+    },
+    {
+      "id": "inject-459bbf8d",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "f6d66a581943419dd1b31e6f9862b32dcd34ced2",
+        "ref": "refs/eval/injected/459bbf8d",
+        "base": "74189df87d739d20ee82999aa067c92a1e304bda",
+        "date": "2026-11-26",
+        "subject": "fix(schedules): 修复 Cron 区间步进表达式未按起始值偏移取模的计算错误"
+      },
+      "paths": [
+        "src/orbit_forge/schedules/cron.py"
+      ],
+      "diff_lines": 2,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`return {v for v in range(start, end) if (v - start) % step == 0}` 应为 `return {v for v in range(start, end + 1) if (v - start) % step == 0}`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/schedules/cron.py",
+              "start_line": 29,
+              "end_line": 29,
+              "code": [
+                "29:         return {v for v in range(start, end) if (v - start) % step == 0}"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/schedules/cron.py",
+        "base_line": 29,
+        "head_line": 29,
+        "original": [
+          "        return {v for v in range(start, end + 1) if (v - start) % step == 0}"
+        ],
+        "replacement": [
+          "        return {v for v in range(start, end) if (v - start) % step == 0}"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests.test_cron.CronParserTests.test_stepped_range_aligns_to_range_start",
+          "tests.test_cron.CronParserTests.test_zero_aligned_range_step_and_validation"
+        ]
+      }
+    },
+    {
+      "id": "inject-9bde0810",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "c818ead9e7e097e564e1380f14a521bdb331f547",
+        "ref": "refs/eval/injected/9bde0810",
+        "base": "d3f5753d89082bceac1af87b8240057f7d772de7",
+        "date": "2026-11-25",
+        "subject": "fix(artifacts): 修复垃圾回收未检查跨运行共享块引用计数导致误删有效制品文件"
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/gc.py"
+      ],
+      "diff_lines": 5,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if int(refs) != 0 and self._store.delete_blob(sha):` 应为 `if int(refs) == 0 and self._store.delete_blob(sha):`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/artifacts/gc.py",
+              "start_line": 57,
+              "end_line": 57,
+              "code": [
+                "57:             if int(refs) != 0 and self._store.delete_blob(sha):"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/artifacts/gc.py",
+        "base_line": 57,
+        "head_line": 57,
+        "original": [
+          "            if int(refs) == 0 and self._store.delete_blob(sha):"
+        ],
+        "replacement": [
+          "            if int(refs) != 0 and self._store.delete_blob(sha):"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests.test_artifact_gc.ArtifactGCTests.test_purges_expired_artifact_and_keeps_active_ones",
+          "tests.test_artifact_gc.ArtifactGCTests.test_shared_blob_not_deleted_while_active_artifact_references_it"
+        ]
+      }
+    },
+    {
+      "id": "inject-e433c4fd",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "f5fa0069475c3be5936e5cba0ae0cee0e13a0b58",
+        "ref": "refs/eval/injected/e433c4fd",
+        "base": "dd7f5f77803a95ea1e846ea52c349ec720ace4a6",
+        "date": "2026-11-11",
+        "subject": "chore: 初始化 Python 工程结构、SQLite 连接管理与公共异常定义"
+      },
+      "paths": [
+        "src/orbit_forge/shared/auth.py"
+      ],
+      "diff_lines": 62,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if hmac.compare_digest(sig, expected_sig):` 应为 `if not hmac.compare_digest(sig, expected_sig):`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/shared/auth.py",
+              "start_line": 48,
+              "end_line": 48,
+              "code": [
+                "48:         if hmac.compare_digest(sig, expected_sig):"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/shared/auth.py",
+        "base_line": 48,
+        "head_line": 48,
+        "original": [
+          "        if not hmac.compare_digest(sig, expected_sig):"
+        ],
+        "replacement": [
+          "        if hmac.compare_digest(sig, expected_sig):"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 8,
+        "failed_examples": [
+          "tests.test_api_client.ApiClientTests.test_client_project_run_and_artifact_download",
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_project_runs_paginates_across_pages",
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_runs_returns_items_next_cursor_and_integer_duration_ms",
+          "tests.test_api_server.ApiServerTests.test_cross_project_artifact_download_is_rejected",
+          "tests.test_api_server.ApiServerTests.test_project_run_and_same_project_artifact_download"
+        ]
+      }
+    },
+    {
+      "id": "inject-06f762dc",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "fe024e2061eb270100517d917b31ae778f3a488a",
+        "ref": "refs/eval/injected/06f762dc",
+        "base": "d29a256f9cd336d27414086b9276eeb5ed1a4a49",
+        "date": "2026-11-14",
+        "subject": "fix(projects): 修复机密变量接口越权返回明文及前缀顺序导致日志脱敏泄露"
+      },
+      "paths": [
+        "src/orbit_forge/projects/service.py"
+      ],
+      "diff_lines": 2,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if var.is_secret or member.role not in SECRET_READ_ROLES:` 应为 `if var.is_secret and member.role not in SECRET_READ_ROLES:`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/projects/service.py",
+              "start_line": 90,
+              "end_line": 90,
+              "code": [
+                "90:         if var.is_secret or member.role not in SECRET_READ_ROLES:"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/projects/service.py",
+        "base_line": 90,
+        "head_line": 90,
+        "original": [
+          "        if var.is_secret and member.role not in SECRET_READ_ROLES:"
+        ],
+        "replacement": [
+          "        if var.is_secret or member.role not in SECRET_READ_ROLES:"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests.test_projects.ProjectServiceTests.test_admin_and_maintainer_can_read_secret",
+          "tests.test_projects.ProjectServiceTests.test_reader_can_read_plain_variable_and_outsider_blocked"
+        ]
+      }
+    },
+    {
+      "id": "inject-b5290d1a",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "f768b5afca3b68e47c3c228e3ad673ea81b88497",
+        "ref": "refs/eval/injected/b5290d1a",
+        "base": "d2f791f60eb816fa4e8a04b9822a998f1078e14e",
+        "date": "2026-11-15",
+        "subject": "fix(dag): 修复菱形依赖图在环检测中被误判为循环依赖的逻辑错误"
+      },
+      "paths": [
+        "src/orbit_forge/dag/planner.py"
+      ],
+      "diff_lines": 8,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`elif node not in path:` 应为 `elif node in path:`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/dag/planner.py",
+              "start_line": 35,
+              "end_line": 35,
+              "code": [
+                "35:     elif node not in path:"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/dag/planner.py",
+        "base_line": 35,
+        "head_line": 35,
+        "original": [
+          "    elif node in path:"
+        ],
+        "replacement": [
+          "    elif node not in path:"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 35,
+        "failed_examples": [
+          "tests.test_api_client.ApiClientTests.test_client_project_run_and_artifact_download",
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_project_runs_paginates_across_pages",
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_runs_returns_items_next_cursor_and_integer_duration_ms",
+          "tests.test_api_server.ApiServerTests.test_cross_project_artifact_download_is_rejected",
+          "tests.test_api_server.ApiServerTests.test_project_run_and_same_project_artifact_download"
+        ]
+      }
+    },
+    {
+      "id": "inject-4690fedc",
+      "keep": null,
+      "note": "",
+      "operator": "missing_null_check",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "f45eb8f4eee14e62afba7b4cc34a61c13235bdf1",
+        "ref": "refs/eval/injected/4690fedc",
+        "base": "22f0836690ca43608b1cbecbdf0075c455aa819c",
+        "date": "2026-11-29",
+        "subject": "fix(api): 修复制品内容下载接口未校验项目归属导致跨项目越权读取漏洞"
+      },
+      "paths": [
+        "src/orbit_forge/api/handlers.py"
+      ],
+      "diff_lines": 4,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "漏掉 None 检查：这里原本有 `if artifact is None or artifact.project_id != project_id: raise NotFoundError(f\"Artifact '{artifact_id}' not found in project '{project_id}'\")`，删掉后值为 None 或为空时代码继续往下执行。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 148,
+              "end_line": 149,
+              "code": [
+                "148:         artifact = self._ctx.artifact_repo.get_artifact(artifact_id)",
+                "149:         payload = self._ctx.artifact_store.read_bytes(artifact.blob_sha256)"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/api/handlers.py",
+        "base_line": 149,
+        "head_line": 149,
+        "original": [
+          "        if artifact is None or artifact.project_id != project_id:",
+          "            raise NotFoundError(f\"Artifact '{artifact_id}' not found in project '{project_id}'\")"
+        ],
+        "replacement": []
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests.test_api_server.ApiServerTests.test_cross_project_artifact_download_is_rejected"
+        ]
+      }
+    },
+    {
+      "id": "inject-ca582da3",
+      "keep": null,
+      "note": "",
+      "operator": "wrong_default",
+      "repo": "eval/workspace/orbit_forge",
+      "commit": {
+        "sha": "dd414c633bbcfabd457f0e346adc98ef911ccbcb",
+        "ref": "refs/eval/injected/ca582da3",
+        "base": "dd7f5f77803a95ea1e846ea52c349ec720ace4a6",
+        "date": "2026-11-11",
+        "subject": "chore: 初始化 Python 工程结构、SQLite 连接管理与公共异常定义"
+      },
+      "paths": [
+        "src/orbit_forge/shared/clock.py"
+      ],
+      "diff_lines": 70,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "错误的默认值：`def advance(self, seconds: int = 0, minutes: int = 0, hours: int = 1, days: int = 0) -> datetime:` 应为 `def advance(self, seconds: int = 0, minutes: int = 0, hours: int = 0, days: int = 0) -> datetime:`，调用方不传这个值时行为出错。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/shared/clock.py",
+              "start_line": 63,
+              "end_line": 63,
+              "code": [
+                "63:     def advance(self, seconds: int = 0, minutes: int = 0, hours: int = 1, days: int = 0) -> datetime:"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "src/orbit_forge/shared/clock.py",
+        "base_line": 63,
+        "head_line": 63,
+        "original": [
+          "    def advance(self, seconds: int = 0, minutes: int = 0, hours: int = 0, days: int = 0) -> datetime:"
+        ],
+        "replacement": [
+          "    def advance(self, seconds: int = 0, minutes: int = 0, hours: int = 1, days: int = 0) -> datetime:"
+        ]
+      },
+      "verified": {
+        "head": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe",
+        "tests_run": 74,
+        "tests_failed": 3,
+        "failed_examples": [
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_project_runs_paginates_across_pages",
+          "tests.test_api_runs.ApiProjectRunsTests.test_list_runs_returns_items_next_cursor_and_integer_duration_ms",
+          "tests.test_worker_health.WorkerHealthTests.test_stale_sweep_and_heartbeat_recovery"
+        ]
+      }
+    },
+    {
+      "id": "inject-0355f9d5",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "b4b8bfae4218acd174905279214b7c7a205e5c7f",
+        "ref": "refs/eval/injected/0355f9d5",
+        "base": "b01c5a0e5381725f49386462de261b9d7c7841be",
+        "date": "2026-11-13",
+        "subject": "fix(wallet): 修复流水游标分页 nextCursor 取值错位导致漏读记录"
+      },
+      "paths": [
+        "server/modules/wallet/service.ts"
+      ],
+      "diff_lines": 2,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`const nextCursor = hasMore ? String(items[items.length]!.seq) : null;` 应为 `const nextCursor = hasMore ? String(items[items.length - 1]!.seq) : null;`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/wallet/service.ts",
+              "start_line": 146,
+              "end_line": 146,
+              "code": [
+                "146:     const nextCursor = hasMore ? String(items[items.length]!.seq) : null;"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/wallet/service.ts",
+        "base_line": 146,
+        "head_line": 146,
+        "original": [
+          "    const nextCursor = hasMore ? String(items[items.length - 1]!.seq) : null;"
+        ],
+        "replacement": [
+          "    const nextCursor = hasMore ? String(items[items.length]!.seq) : null;"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 2,
+        "failed_examples": [
+          "tests/billing-store.test.ts > WalletSdk and BillingStore load wallet summary and process deposits",
+          "tests/wallet.test.ts > WalletService supports idempotent deposits, debits, and single-page ledger query"
+        ]
+      }
+    },
+    {
+      "id": "inject-8e5ec1d5",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "c49241a3c624b56ded41a34665caa2c7625474c4",
+        "ref": "refs/eval/injected/8e5ec1d5",
+        "base": "b815b45822cca97d9b41455dbcd274b14759a3c6",
+        "date": "2026-11-09",
+        "subject": "chore: 初始化工程配置、SQLite 存储层与基础错误模型"
+      },
+      "paths": [
+        "server/shared/errors.ts"
+      ],
+      "diff_lines": 78,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`if (value <= 0) {` 应为 `if (value < 0) {`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/shared/errors.ts",
+              "start_line": 74,
+              "end_line": 74,
+              "code": [
+                "74:   if (value <= 0) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/shared/errors.ts",
+        "base_line": 74,
+        "head_line": 74,
+        "original": [
+          "  if (value < 0) {"
+        ],
+        "replacement": [
+          "  if (value <= 0) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 6,
+        "failed_examples": [
+          "tests/coupons.test.ts > CouponService enforces thresholds, percent caps, and redemption limits",
+          "tests/invoice-preview.test.ts > InvoicePreviewService calculates projected totals without mutating coupon redemptions",
+          "tests/invoice-refunds.test.ts > InvoiceRefundService processes partial/full refunds and credits wallet balance",
+          "tests/invoice.test.ts > InvoiceGenerator computes tiered charges, applies coupon, and debits wallet",
+          "tests/money.test.ts > money helpers convert micro-cents and preserve exact sum in largest-remainder allocation"
+        ]
+      }
+    },
+    {
+      "id": "inject-66c34e59",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "e80a1ace2bf7ba5b610af7ca5e123e99671ae8a1",
+        "ref": "refs/eval/injected/66c34e59",
+        "base": "62ab7c0c3496496925233b76627e13d6eb898b92",
+        "date": "2026-11-27",
+        "subject": "fix(invoice): 修复多次部分退款上限校验遗漏历史已退金额导致超额退费"
+      },
+      "paths": [
+        "server/modules/invoice/refunds.ts"
+      ],
+      "diff_lines": 2,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`if (input.amountCents >= invoice.paidCents - invoice.refundedCents) {` 应为 `if (input.amountCents > invoice.paidCents - invoice.refundedCents) {`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/invoice/refunds.ts",
+              "start_line": 107,
+              "end_line": 107,
+              "code": [
+                "107:       if (input.amountCents >= invoice.paidCents - invoice.refundedCents) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/invoice/refunds.ts",
+        "base_line": 107,
+        "head_line": 107,
+        "original": [
+          "      if (input.amountCents > invoice.paidCents - invoice.refundedCents) {"
+        ],
+        "replacement": [
+          "      if (input.amountCents >= invoice.paidCents - invoice.refundedCents) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/invoice-refunds.test.ts > InvoiceRefundService processes partial/full refunds and credits wallet balance"
+        ]
+      }
+    },
+    {
+      "id": "inject-50f69cf9",
+      "keep": null,
+      "note": "",
+      "operator": "off_by_one",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "e6bc66d1884affcbb39fdd6f653f4e094fb0dd4a",
+        "ref": "refs/eval/injected/50f69cf9",
+        "base": "55b54e63febeb3a72b6d1a92df807f99636db614",
+        "date": "2026-11-19",
+        "subject": "fix(pricing): 修复阶梯计费跨档位边界漏算起算单位的计费错误"
+      },
+      "paths": [
+        "server/modules/pricing/calculator.ts"
+      ],
+      "diff_lines": 2,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "off-by-one：`const tierUnits = upper - tier.fromUnit;` 应为 `const tierUnits = upper - tier.fromUnit + 1;`，边界值上的结果不对。",
+          "locations": [
+            {
+              "file": "server/modules/pricing/calculator.ts",
+              "start_line": 20,
+              "end_line": 20,
+              "code": [
+                "20:     const tierUnits = upper - tier.fromUnit;"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/pricing/calculator.ts",
+        "base_line": 20,
+        "head_line": 20,
+        "original": [
+          "    const tierUnits = upper - tier.fromUnit + 1;"
+        ],
+        "replacement": [
+          "    const tierUnits = upper - tier.fromUnit;"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 3,
+        "failed_examples": [
+          "tests/invoice-preview.test.ts > InvoicePreviewService calculates projected totals without mutating coupon redemptions",
+          "tests/invoice.test.ts > InvoiceGenerator computes tiered charges, applies coupon, and debits wallet",
+          "tests/pricing.test.ts > PricingRepository validates tiers and calculatePlanCharge bills tier 1 accurately"
+        ]
+      }
+    },
+    {
+      "id": "inject-0eb71a7f",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "325b7ada9888de6c2fdc6746a1f98630d9d19042",
+        "ref": "refs/eval/injected/0eb71a7f",
+        "base": "1b7ae2ad6f00bfafd8b449195b1202db50f71dea",
+        "date": "2026-11-25",
+        "subject": "fix(client): 修复用量缓冲客户端关闭后重试定时器未清理的资源泄漏"
+      },
+      "paths": [
+        "client/metering-sdk.ts"
+      ],
+      "diff_lines": 14,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (this.closed) {` 应为 `if (!this.closed) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "client/metering-sdk.ts",
+              "start_line": 71,
+              "end_line": 71,
+              "code": [
+                "71:       if (this.closed) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "client/metering-sdk.ts",
+        "base_line": 71,
+        "head_line": 71,
+        "original": [
+          "      if (!this.closed) {"
+        ],
+        "replacement": [
+          "      if (this.closed) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/metering-sdk.test.ts > MeteringBatchClient buffers events and retries transient failure while open"
+        ]
+      }
+    },
+    {
+      "id": "inject-9a3741ce",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "20f9a0dc4d8b4cfcc0968def9b23c9827de2fa8f",
+        "ref": "refs/eval/injected/9a3741ce",
+        "base": "2b69fc58df6044f6cbe3478960e5ed72e0420a5b",
+        "date": "2026-11-30",
+        "subject": "fix(webhook): 修复并发分发器领取投递任务缺少原子状态校验导致重复投递"
+      },
+      "paths": [
+        "server/modules/webhook/dispatcher.ts"
+      ],
+      "diff_lines": 6,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (this.claimDelivery(item.id, nowIso)) {` 应为 `if (!this.claimDelivery(item.id, nowIso)) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/webhook/dispatcher.ts",
+              "start_line": 95,
+              "end_line": 95,
+              "code": [
+                "95:       if (this.claimDelivery(item.id, nowIso)) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/webhook/dispatcher.ts",
+        "base_line": 95,
+        "head_line": 95,
+        "original": [
+          "      if (!this.claimDelivery(item.id, nowIso)) {"
+        ],
+        "replacement": [
+          "      if (this.claimDelivery(item.id, nowIso)) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/webhook-dispatcher.test.ts > WebhookDispatcher schedules retries with exponential backoff and dead-letters exhausted deliveries"
+        ]
+      }
+    },
+    {
+      "id": "inject-42a795cb",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "4ef198ba9ccad222dc84c06b891dc08d44ce4b07",
+        "ref": "refs/eval/injected/42a795cb",
+        "base": "032dee0eedfb9512e0bbc303e8e1f511f2e41046",
+        "date": "2026-11-28",
+        "subject": "fix(invoice): 修复账单导出异常提前退出导致文件句柄泄漏与临时文件残留"
+      },
+      "paths": [
+        "server/modules/invoice/exporter.ts"
+      ],
+      "diff_lines": 16,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (fdClosed) {` 应为 `if (!fdClosed) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/modules/invoice/exporter.ts",
+              "start_line": 55,
+              "end_line": 55,
+              "code": [
+                "55:       if (fdClosed) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/modules/invoice/exporter.ts",
+        "base_line": 55,
+        "head_line": 55,
+        "original": [
+          "      if (!fdClosed) {"
+        ],
+        "replacement": [
+          "      if (fdClosed) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 1,
+        "failed_examples": [
+          "tests/invoice-exporter.test.ts > InvoiceExporter writes CSV snapshot atomically via staging file"
+        ]
+      }
+    },
+    {
+      "id": "inject-db5d9d4b",
+      "keep": null,
+      "note": "",
+      "operator": "negate_condition",
+      "repo": "eval/workspace/harbor_ledger",
+      "commit": {
+        "sha": "9f80c60d07229a5ee4df8415bc6194a70a5af3d6",
+        "ref": "refs/eval/injected/db5d9d4b",
+        "base": "b815b45822cca97d9b41455dbcd274b14759a3c6",
+        "date": "2026-11-09",
+        "subject": "chore: 初始化工程配置、SQLite 存储层与基础错误模型"
+      },
+      "paths": [
+        "server/shared/errors.ts"
+      ],
+      "diff_lines": 78,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "条件取反：`if (Number.isSafeInteger(value)) {` 应为 `if (!Number.isSafeInteger(value)) {`，判断结果与预期相反。",
+          "locations": [
+            {
+              "file": "server/shared/errors.ts",
+              "start_line": 58,
+              "end_line": 58,
+              "code": [
+                "58:   if (Number.isSafeInteger(value)) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "change": {
+        "file": "server/shared/errors.ts",
+        "base_line": 58,
+        "head_line": 58,
+        "original": [
+          "  if (!Number.isSafeInteger(value)) {"
+        ],
+        "replacement": [
+          "  if (Number.isSafeInteger(value)) {"
+        ]
+      },
+      "verified": {
+        "head": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+        "tests_run": 35,
+        "tests_failed": 17,
+        "failed_examples": [
+          "tests/billing-store.test.ts > WalletSdk and BillingStore load wallet summary and process deposits",
+          "tests/coupons.test.ts > CouponService enforces thresholds, percent caps, and redemption limits",
+          "tests/expiry-sweeper.test.ts > HoldExpirySweeper atomically expires overdue holds and leaves active holds untouched",
+          "tests/http-wallet.test.ts > HarborServer exposes workspace wallet and hold lifecycle HTTP endpoints",
+          "tests/invoice-preview.test.ts > InvoicePreviewService calculates projected totals without mutating coupon redemptions"
+        ]
+      }
+    }
+  ]
+}

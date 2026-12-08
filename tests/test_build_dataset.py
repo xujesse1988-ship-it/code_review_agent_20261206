@@ -337,6 +337,12 @@ def test_finalize_needs_a_scan_first(history, tmp_path, capsys):
         ("presentation2/assets/app.js", False),
         ("web/styles/app.scss", False),
         ("vitest.config.ts", False),
+        ("src/orbit_forge/api/handlers.py", True),
+        ("src/orbit_forge/__init__.py", True),
+        ("tests/test_api_server.py", False),
+        ("src/pkg/test_helpers.py", False),
+        ("src/pkg/helpers_test.py", False),
+        ("conftest.py", False),
     ],
 )
 def test_is_source(path, expected):
@@ -358,6 +364,28 @@ def test_is_source(path, expected):
 )
 def test_is_trivial(text, expected):
     assert bd.is_trivial(text) is expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("    # a comment", True),
+        ("from orbit_forge.shared import clock", True),
+        ("import json", True),
+        ('    """Coordinates project tenancy."""', True),
+        ("    '''", True),
+        ("    )", True),
+        ("        if step.attempt <= step.max_retries + 1:", False),
+        ('    return {"items": items}', False),
+    ],
+)
+def test_is_trivial_python(text, expected):
+    assert bd.is_trivial(text, "src/pkg/mod.py") is expected
+
+
+def test_a_hash_line_is_code_in_typescript():
+    assert bd.is_trivial("  #count = 0;", "src/a.ts") is False
+    assert bd.is_trivial("  #count = 0;", "src/a.py") is True
 
 
 def test_insertion_anchors_skip_trivial_neighbours():
@@ -428,6 +456,106 @@ def test_assign_splits_keeps_a_group_together():
     assert later[-1]["split"] == samples[0]["split"]  # joins the split its commit already has
 
 
+PY_RETRY = """def retry_allowed(attempt: int, max_retries: int) -> bool:
+    # attempt is 1-based
+    return attempt <= max_retries + 1
+
+
+def label(n: int) -> str:
+    return f"#{n}"
+"""
+
+
+@pytest.fixture
+def py_history(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """A Python repository: retry_allowed has an off-by-one that a later fix removes."""
+    root = tmp_path / "pyrepo"
+    (root / "src" / "pkg").mkdir(parents=True)
+    (root / "tests").mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / "README.md").write_text("# py\n")
+    commit(root, "chore: init")
+    shas: dict[str, str] = {}
+    (root / "src" / "pkg" / "retry.py").write_text(PY_RETRY)
+    (root / "tests" / "test_retry.py").write_text("def test_ok():\n    pass\n")
+    shas["retry"] = commit(root, "feat(runs): 重试判断")
+    (root / "src" / "pkg" / "retry.py").write_text(PY_RETRY.replace("max_retries + 1", "max_retries"))
+    (root / "tests" / "test_retry.py").write_text("def test_ok():\n    assert True\n")
+    shas["fix"] = commit(root, "fix(runs): 修复重试次数上限越界")
+    return root, shas
+
+
+def test_scan_of_two_repositories_records_the_repo_of_each_candidate(history, py_history, tmp_path):
+    ts_root, ts = history
+    py_root, py = py_history
+    data = tmp_path / "data"
+    assert bd.main(["--repo", str(ts_root), str(py_root), "--data-dir", str(data), "-q"]) == 0
+
+    hist = {c["fix"]["sha"]: c for c in candidates(data, "history")}
+    assert hist[py["fix"]]["repo"] == str(py_root) and hist[ts["fix_sum"]]["repo"] == str(ts_root)
+    assert hist[py["fix"]]["origin"]["sha"] == py["retry"]
+    [bug] = hist[py["fix"]]["bugs"]
+    assert [loc["code"] for loc in bug["locations"]] == [["3:     return attempt <= max_retries + 1"]]
+    doc = json.loads((data / "candidates" / "history.json").read_text())
+    assert set(doc["repo_heads"]) == {str(ts_root), str(py_root)}
+
+
+def test_rescanning_one_repository_keeps_the_other_ones_candidates(history, py_history, tmp_path):
+    ts_root, ts = history
+    py_root, py = py_history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(ts_root), str(py_root), "--data-dir", str(data), "-q"])
+    cands = candidates(data, "history")
+    for c in cands:
+        if c["fix"]["sha"] == ts["fix_sum"]:
+            c["keep"] = True
+    save_candidates(data, "history", cands)
+
+    assert bd.main(["--repo", str(py_root), "--data-dir", str(data), "-q"]) == 0
+    hist = {c["fix"]["sha"]: c for c in candidates(data, "history")}
+    assert set(hist) == {ts["fix_sum"], ts["fix_avg"], ts["fix_ui"], py["fix"]}
+    assert hist[ts["fix_sum"]]["keep"] is True
+    doc = json.loads((data / "candidates" / "history.json").read_text())
+    assert set(doc["repo_heads"]) == {str(ts_root), str(py_root)}
+
+
+def test_finalize_without_repo_uses_the_repo_of_each_candidate(history, py_history, tmp_path):
+    ts_root, ts = history
+    py_root, py = py_history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(ts_root), str(py_root), "--data-dir", str(data), "-q"])
+    keep_all(data, "history")
+    keep_all(data, "clean")
+    assert bd.main(["--data-dir", str(data), "--finalize", "-q"]) == 0
+    samples = {s["commit"]: s for s in jsonl(data / "history.jsonl")}
+    assert samples[py["retry"]]["repo"] == str(py_root)
+    assert samples[py["retry"]]["subject"] == "feat(runs): 重试判断"
+    assert samples[ts["calc"]]["repo"] == str(ts_root)
+
+
+def test_finalize_needs_repo_for_candidates_without_one(history, tmp_path, capsys):
+    root, _ = history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(root), "--data-dir", str(data), "-q"])
+    keep_all(data, "history")
+    cands = candidates(data, "history")
+    for c in cands:
+        c.pop("repo")
+    save_candidates(data, "history", cands)
+    assert bd.main(["--data-dir", str(data), "--finalize", "-q"]) == bd.EXIT_ERROR
+    assert "--repo" in capsys.readouterr().err
+    assert bd.main(["--repo", str(root), "--data-dir", str(data), "--finalize", "-q"]) == 0
+
+
+def test_assign_splits_per_repository_gives_each_a_third(tmp_path):
+    samples = [{"id": f"a{i}", "repo": "A", "split": ""} for i in range(6)]
+    samples += [{"id": f"b{i}", "repo": "B", "split": ""} for i in range(3)]
+    for repo in ("A", "B"):
+        bd.assign_splits([s for s in samples if s["repo"] == repo], {}, 7, f"history:{repo}")
+    assert Counter(s["split"] for s in samples if s["repo"] == "A") == {"train": 4, "test": 2}
+    assert Counter(s["split"] for s in samples if s["repo"] == "B") == {"train": 2, "test": 1}
+
+
 def test_parse_blame_line_porcelain():
     sha = "a" * 40
     text = (
@@ -437,3 +565,16 @@ def test_parse_blame_line_porcelain():
     out = bd.parse_blame(text)
     assert out[3] == bd.BlameLine(sha, 12, "src/old.ts", "  return 1;")
     assert out[4].code == "\tindented();"
+
+
+def test_assign_splits_by_stratum_gives_each_stratum_its_third():
+    # 6 samples without a logic bug, 6 with one, 6 with two
+    samples = [{"id": f"s{i}", "split": "", "n": i // 6} for i in range(18)]
+    bd.assign_splits(samples, {}, 7, "history:x", stratum=lambda s: s["n"])
+    test = [s for s in samples if s["split"] == "test"]
+    assert len(test) == 6
+    assert Counter(s["n"] for s in test) == {0: 2, 1: 2, 2: 2}
+    # a sample that already had a split keeps it
+    again = [dict(s, split="") for s in samples]
+    bd.assign_splits(again, {s["id"]: s["split"] for s in samples}, 99, "history:x", stratum=lambda s: s["n"])
+    assert [s["split"] for s in again] == [s["split"] for s in samples]

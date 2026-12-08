@@ -1,12 +1,18 @@
-"""Build the history-fix and clean-change eval datasets from a repository's history, and finalize all three.
+"""Build the history-fix and clean-change eval datasets from repositories' history, and finalize all three.
 
-Design doc, "Eval 方案". Three steps, with a person checking the candidates in the middle:
+Design docs: docs/design.md "Eval 方案" (smash_mate, now a smoke test) and docs/eval-v2-design.md
+(v2: the cleaned copies of harbor_ledger and orbit_forge). Three steps, with a person checking the
+candidates in the middle:
 
 1. Scan (the default)::
 
-       uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate
+       uv run python -m eval.build_dataset --repo eval/repos/harbor_ledger eval/repos/orbit_forge \
+           --data-dir eval/data/v2
+       uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate      # eval/data
 
-   Writes ``eval/data/candidates/history.json`` and ``eval/data/candidates/clean.json``.
+   Writes ``<data dir>/candidates/history.json`` and ``<data dir>/candidates/clean.json``. Each
+   candidate records its ``repo`` (relative to this project when inside it). Scanning some of the
+   repositories again keeps the candidates of the others. TypeScript and Python are both source.
 
    - history: every ``fix`` commit that changes source code. The lines it removed (and, for
      a pure insertion, the nearest real line on each side) are traced with ``git blame -w -M``
@@ -27,11 +33,14 @@ Design doc, "Eval 方案". Three steps, with a person checking the candidates in
 
 3. Finalize::
 
+       uv run python -m eval.build_dataset --data-dir eval/data/v2 --finalize
        uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate --finalize
 
-   Checks the kept candidates against the repository, merges history candidates that share
-   an origin into one sample, assigns splits (1/3 test, fixed seed; a sample keeps the split
-   it was given before) and writes ``eval/data/history.jsonl`` and ``eval/data/clean.jsonl``.
+   Checks the kept candidates against their repository (``--repo`` only for candidates without
+   a ``repo``, as in older data), merges history candidates that share an origin into one sample,
+   assigns splits (1/3 test of each repository, fixed seed; history also a third of the samples
+   with each number of logic bugs; a sample keeps the split it was given before) and writes
+   ``history.jsonl`` and ``clean.jsonl`` into the data dir.
    If ``candidates/injected.json`` exists (made by ``python -m eval.inject_bugs``), its kept
    candidates go to ``eval/data/injected.jsonl`` the same way.
 
@@ -53,6 +62,7 @@ One sample per line::
 A sample is reviewed as ``review --commit <commit> --paths <paths...>``. Line numbers are
 new-file line numbers in ``commit``, as in a Finding. ``category`` uses the Finding categories,
 so recall can be counted per category (M1 reviews only ``logic``). Clean samples have ``"bugs": []``.
+History and clean samples from candidates with a ``repo`` carry it too.
 Bugs from ``manual.json`` carry ``"found_by"`` instead of ``"fix_commit"``; their ``code`` is
 read from the commit at finalize. Injected samples add ``"repo"`` (the workspace clone that holds
 the commit, relative to this project),
@@ -94,12 +104,14 @@ Log = Callable[[str], None]
 
 # -- what counts as source code -----------------------------------------------------------------
 # Tuned for smash_mate (TypeScript; tests, docs, scripts and a slide deck in top-level
-# directories; Taro page configs named *.config.ts), harmless elsewhere.
+# directories; Taro page configs named *.config.ts), harmless elsewhere. Python for orbit_forge.
 
-CODE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+CODE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
 NON_SOURCE_TOP_DIRS = {"docs", "tests", "test", "e2e", "scripts", "examples"}
 NON_SOURCE_DIRS = {"__tests__", "__mocks__", "tests", "test", "e2e", "fixtures", "config", "migrations"}
-_NON_SOURCE_NAME = re.compile(r"\.d\.ts$|\.(test|spec|config|stories)\.[cm]?[jt]sx?$|^seed\.")
+_NON_SOURCE_NAME = re.compile(
+    r"\.d\.ts$|\.(test|spec|config|stories)\.[cm]?[jt]sx?$|^seed\.|^test_.*\.py$|_test\.py$|^(conftest|setup)\.py$"
+)
 
 
 def is_source(path: str) -> bool:
@@ -116,9 +128,14 @@ def is_source(path: str) -> bool:
 _TRIVIAL_LINE = re.compile(
     r"""^[\s{}()\[\];,]*$|^\s*(//|/\*|\*/|\*(\s|$))|^\s*import\b|^\s*}?\s*from\s+['"]|^\s*export\s+\*"""
 )
+# In Python also ``# comment``, ``from x import y`` and a line that opens or closes a docstring.
+# Not in TypeScript, where ``#count = 0;`` declares a private field.
+_TRIVIAL_PY_LINE = re.compile(r"""^\s*#|^\s*from\s+[\w.]+\s+import\b|^\s*[rRuUbB]?(\"\"\"|\'\'\')""")
 
 
-def is_trivial(text: str) -> bool:
+def is_trivial(text: str, path: str = "") -> bool:
+    if path.endswith(".py") and _TRIVIAL_PY_LINE.search(text):
+        return True
     return bool(_TRIVIAL_LINE.search(text))
 
 
@@ -263,14 +280,14 @@ class FixTrace:
     traced: list[Traced]
 
 
-def insertion_anchors(lines: list[str], after: int) -> set[int]:
+def insertion_anchors(lines: list[str], after: int, path: str = "") -> set[int]:
     """The nearest non-trivial old line above and below an insertion after old line ``after``."""
     found = set()
     above = range(after, max(after - ANCHOR_SEARCH, 0), -1)
     below = range(after + 1, min(after + ANCHOR_SEARCH, len(lines)) + 1)
     for side in (above, below):
         for n in side:
-            if not is_trivial(lines[n - 1]):
+            if not is_trivial(lines[n - 1], path):
                 found.add(n)
                 break
     return found
@@ -289,13 +306,13 @@ def trace_fix(root: Path, fix: Commit) -> FixTrace:
         if f.status == "added":
             continue
         removed = {
-            ln.old_no for h in f.hunks for ln in h.lines if ln.tag == "-" and ln.old_no and not is_trivial(ln.text)
+            ln.old_no for h in f.hunks for ln in h.lines if ln.tag == "-" and ln.old_no and not is_trivial(ln.text, path)
         }
         old_lines = run_git(root, ["show", f"{parent}:{path}"]).splitlines()
         anchors: set[int] = set()
         for h in f.hunks:
             if h.old_count == 0:  # with -U0, old_start is the line the insertion follows
-                anchors |= insertion_anchors(old_lines, h.old_start)
+                anchors |= insertion_anchors(old_lines, h.old_start, path)
         kinds: dict[int, Literal["removed", "anchor"]] = {n: "anchor" for n in anchors}
         kinds.update({n: "removed" for n in removed})
         if not kinds:
@@ -530,10 +547,30 @@ def load_candidates(path: Path) -> list[dict[str, Any]]:
     return cands
 
 
-def write_candidates(path: Path, kind: str, candidates: list[dict[str, Any]], head: str) -> list[str]:
+def write_candidates(
+    path: Path, kind: str, candidates: list[dict[str, Any]], head: str | dict[str, str],
+    scanned: set[str] | None = None,
+) -> list[str]:
     """Write candidates, carrying over human edits from the existing file. Returns ids of
-    decided candidates that the scan no longer produced (their decisions are lost)."""
+    decided candidates that the scan no longer produced (their decisions are lost).
+
+    ``head`` is the scanned HEAD, or ``{repo: head}`` for the repositories a scan covered
+    (``scanned``). Candidates of other repositories in the file are then kept untouched, so
+    rescanning one repository leaves another's candidates and decisions alone. A candidate without
+    ``repo`` (from before scans covered several repositories) counts as part of the scan.
+    """
     previous = {c["id"]: c for c in load_candidates(path)} if path.exists() else {}
+    others: list[dict[str, Any]] = []
+    if scanned is not None:
+        others = [c for c in previous.values() if isinstance(c, dict) and c.get("repo") and c["repo"] not in scanned]
+        for c in others:
+            previous.pop(c["id"], None)
+        clash = sorted({c["id"] for c in candidates} & {c["id"] for c in others})
+        if clash:
+            raise DataError(f"{path.name}：这些 id 在不同仓库间重复：{', '.join(clash)}")
+        if isinstance(head, dict) and path.exists():
+            old_heads = json.loads(path.read_text(encoding="utf-8")).get("repo_heads") or {}
+            head = {**{r: h for r, h in old_heads.items() if r not in scanned}, **head}
     for c in candidates:
         prev = previous.pop(c["id"], None)
         if prev is None:
@@ -543,22 +580,41 @@ def write_candidates(path: Path, kind: str, candidates: list[dict[str, Any]], he
         elif prev.get("note"):
             c["note"] = prev["note"]
     doc = {
-        "repo_head": head,
+        ("repo_heads" if isinstance(head, dict) else "repo_head"): head,
         "generated": date.today().isoformat(),
         "instructions": INSTRUCTIONS[kind],
-        "candidates": candidates,
+        "candidates": candidates + others,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return [cid for cid, c in previous.items() if c.get("keep") is not None]
 
 
-def scan(root: Path, rev: str, data_dir: Path, max_diff_lines: int, clean_max_lines: int, log: Log) -> int:
+def repo_ref(root: Path) -> str:
+    """How samples name their repository: relative to this project when inside it, else absolute."""
+    try:
+        return str(root.resolve().relative_to(PROJECT_ROOT))
+    except ValueError:
+        return str(root.resolve())
+
+
+@dataclass
+class RepoScan:
+    root: Path
+    head: str
+    n_commits: int
+    n_fix: int
+    history: list[dict[str, Any]]
+    clean: list[dict[str, Any]]
+    clean_stats: Counter[str]
+
+
+def scan_repo(root: Path, rev: str, max_diff_lines: int, clean_max_lines: int, log: Log) -> RepoScan:
     head = resolve_commit(root, rev)
     commits = list_commits(root, head)
     by_sha = {c.sha: c for c in commits}
     fix_like = [c for c in commits if c.fix_like and len(c.parents) == 1]
-    log(f"{len(commits)} 个提交；追溯 {len(fix_like)} 个修复类提交改过的行…")
+    log(f"{root.name}：{len(commits)} 个提交；追溯 {len(fix_like)} 个修复类提交改过的行…")
     traces = [t for t in (trace_fix(root, c) for c in fix_like) if t.files]
 
     touched = {t.origin for tr in traces for t in tr.traced}
@@ -568,39 +624,58 @@ def scan(root: Path, rev: str, data_dir: Path, max_diff_lines: int, clean_max_li
             fixed_paths[p].append(tr.fix.index)
 
     fixes = [tr for tr in traces if tr.fix.type == "fix"]
-    log(f"生成 {len(fixes)} 个历史修复候选…")
+    log(f"{root.name}：生成 {len(fixes)} 个历史修复候选…")
     history = [history_candidate(root, tr, by_sha, max_diff_lines) for tr in fixes]
-    history.sort(key=lambda c: (SCREEN_ORDER[c["screen"]], c["fix"]["date"], c["id"]))
 
-    log("挑选干净改动候选…")
+    log(f"{root.name}：挑选干净改动候选…")
     # HEAD's author date can be older than its parents' (smash_mate's is): the history ends at the latest date
     last_date = date.fromisoformat(max(c.date for c in commits))
     clean, stats = clean_candidates(root, commits, touched, fixed_paths, last_date, clean_max_lines)
+    ref = repo_ref(root)
+    for c in [*history, *clean]:
+        c["repo"] = ref
+    n_fix = sum(1 for c in commits if c.type == "fix" and len(c.parents) == 1)
+    return RepoScan(root, head, len(commits), n_fix, history, clean, stats)
+
+
+def scan(roots: list[Path], rev: str, data_dir: Path, max_diff_lines: int, clean_max_lines: int, log: Log) -> int:
+    scans = [scan_repo(root, rev, max_diff_lines, clean_max_lines, log) for root in roots]
+    history = [c for sc in scans for c in sc.history]
+    clean = [c for sc in scans for c in sc.clean]
+    history.sort(key=lambda c: (SCREEN_ORDER[c["screen"]], c["fix"]["date"], c["id"]))
+    for kind, cands in (("history", history), ("clean", clean)):
+        dup = sorted(cid for cid, n in Counter(c["id"] for c in cands).items() if n > 1)
+        if dup:
+            raise DataError(f"{kind} 候选的 id 在不同仓库间重复：{', '.join(dup)}")
 
     cand_dir = data_dir / "candidates"
-    lost = write_candidates(cand_dir / "history.json", "history", history, head)
-    lost += write_candidates(cand_dir / "clean.json", "clean", clean, head)
+    heads = {repo_ref(sc.root): sc.head for sc in scans}
+    scanned = set(heads)
+    lost = write_candidates(cand_dir / "history.json", "history", history, heads, scanned)
+    lost += write_candidates(cand_dir / "clean.json", "clean", clean, heads, scanned)
 
-    n_fix = sum(1 for c in commits if c.type == "fix" and len(c.parents) == 1)
-    screens = Counter(c["screen"] for c in history)
-    print(
-        f"历史修复：{n_fix} 个 fix 提交中 {len(history)} 个改了源码 → "
-        f"likely {screens['likely']}，maybe {screens['maybe']}，excluded {screens['excluded']}"
-    )
-    for c in history:
-        if c["screen"] == "excluded":
-            continue
-        o = c["origin"]
+    for sc in scans:
+        screens = Counter(c["screen"] for c in sc.history)
+        prefix = f"{sc.root.name}：" if len(scans) > 1 else ""
         print(
-            f"  [{c['screen']:<6}] {c['fix']['sha'][:7]} {c['fix']['subject'][:60]}\n"
-            f"           ← {o['sha'][:7]} {o['subject'][:50]}（{c['diff_lines']} 行，"
-            f"{sum(len(b['locations']) for b in c['bugs'])} 处）"
+            f"{prefix}历史修复：{sc.n_fix} 个 fix 提交中 {len(sc.history)} 个改了源码 → "
+            f"likely {screens['likely']}，maybe {screens['maybe']}，excluded {screens['excluded']}"
         )
-    print(
-        f"干净改动：{len(clean)} 个候选（{'/'.join(CLEAN_TYPES)} 共 {stats['considered']} 个，"
-        f"{stats['touched']} 个的行后来被修复过，{stats['no_source']} 个没改源码，"
-        f"{stats['size']} 个改动行数不在 1-{clean_max_lines}）"
-    )
+        for c in sorted(sc.history, key=lambda c: (SCREEN_ORDER[c["screen"]], c["fix"]["date"], c["id"])):
+            if c["screen"] == "excluded":
+                continue
+            o = c["origin"]
+            print(
+                f"  [{c['screen']:<6}] {c['fix']['sha'][:7]} {c['fix']['subject'][:60]}\n"
+                f"           ← {o['sha'][:7]} {o['subject'][:50]}（{c['diff_lines']} 行，"
+                f"{sum(len(b['locations']) for b in c['bugs'])} 处）"
+            )
+        st = sc.clean_stats
+        print(
+            f"{prefix}干净改动：{len(sc.clean)} 个候选（{'/'.join(CLEAN_TYPES)} 共 {st['considered']} 个，"
+            f"{st['touched']} 个的行后来被修复过，{st['no_source']} 个没改源码，"
+            f"{st['size']} 个改动行数不在 1-{clean_max_lines}）"
+        )
     if lost:
         print(f"注意：这些候选已有人工决定，但这次扫描没有生成它们：{', '.join(lost)}")
     print(f"已写入 {cand_dir / 'history.json'} 和 {cand_dir / 'clean.json'}")
@@ -660,11 +735,11 @@ def shape_problems(c: Any, kind: str) -> list[str]:
 def history_samples(kept: list[dict[str, Any]], manual: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:
     """One sample per origin commit: fixes of bugs the same commit introduced are merged, and so
     are hand-written bugs (``manual``) that commit introduced."""
-    by_origin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_origin: dict[tuple[str | None, str], list[dict[str, Any]]] = defaultdict(list)
     for c in [*kept, *manual]:
-        by_origin[c["origin"]["sha"]].append(c)
+        by_origin[(c.get("repo"), c["origin"]["sha"])].append(c)
     samples = []
-    for sha, cands in by_origin.items():
+    for (repo, sha), cands in by_origin.items():
         bugs = []
         for c in cands:
             for i, bug in enumerate(c["bugs"], 1):
@@ -675,8 +750,12 @@ def history_samples(kept: list[dict[str, Any]], manual: list[dict[str, Any]] = (
                     b["locations"] = [{k: v for k, v in loc.items() if k != "code"} for loc in b["locations"]]
                     bugs.append(b)
         paths = sorted({p for c in cands for p in c["paths"]})
-        samples.append(_sample("history", sha, paths, bugs))
+        samples.append(_sample("history", sha, paths, bugs, repo))
     return samples
+
+
+def clean_samples(kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_sample("clean", c["commit"]["sha"], c["paths"], [], c.get("repo")) for c in kept]
 
 
 def injected_samples(kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -704,8 +783,9 @@ def _bug(bug: dict[str, Any], bug_id: str, **extra: str) -> dict[str, Any]:
     }
 
 
-def _sample(dataset: str, sha: str, paths: list[str], bugs: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
+def _sample(dataset: str, sha: str, paths: list[str], bugs: list[dict[str, Any]],
+            repo: str | None = None) -> dict[str, Any]:
+    s: dict[str, Any] = {
         "id": f"{dataset}-{sha[:7]}",
         "dataset": dataset,
         "split": "",
@@ -716,6 +796,9 @@ def _sample(dataset: str, sha: str, paths: list[str], bugs: list[dict[str, Any]]
         "paths": paths,
         "bugs": bugs,
     }
+    if repo:  # history and clean samples from a scan of several repositories; old ones use --repo
+        s["repo"] = repo
+    return s
 
 
 def check_sample(root: Path, s: dict[str, Any], max_diff_lines: int) -> tuple[list[str], list[str]]:
@@ -773,10 +856,15 @@ def assign_splits(
     seed: int,
     dataset: str,
     group: Callable[[dict[str, Any]], str] | None = None,
+    stratum: Callable[[dict[str, Any]], int] | None = None,
 ) -> None:
     """1/3 test. Samples that already had a split keep it, so tuning on train never leaks into test;
     new samples fill test up to the target in an order fixed by the seed. Samples with the same
-    ``group`` (injected copies of one commit) go to the same split."""
+    ``group`` (injected copies of one commit) go to the same split.
+
+    With ``stratum`` (for history: the number of logic bugs), the new samples are ordered by it and
+    every third one goes to test, so that each stratum is split about 1/3 to 2/3 too, rather than by
+    luck: on a few dozen samples, a plain random third can leave test with half its share of logic bugs."""
     key = group or (lambda s: s["id"])
     fixed: dict[str, str] = {}
     for s in samples:
@@ -787,9 +875,16 @@ def assign_splits(
         if not s["split"] and key(s) in fixed:
             s["split"] = fixed[key(s)]
     groups = sorted({key(s) for s in samples if not s["split"]})
-    random.Random(f"{seed}:{dataset}").shuffle(groups)
+    rng = random.Random(f"{seed}:{dataset}")
+    rng.shuffle(groups)
     target = round(len(samples) * TEST_FRACTION)
     in_test = sum(1 for s in samples if s["split"] == "test")
+    if stratum is not None:
+        size = {g: sum(stratum(s) for s in samples if key(s) == g) for g in groups}
+        groups.sort(key=lambda g: size[g])  # stable: the shuffled order stays within a stratum
+        offset = rng.randrange(3)
+        every_third = [g for i, g in enumerate(groups) if i % 3 == offset]
+        groups = every_third + [g for g in groups if g not in every_third]
     for g in groups:
         members = [s for s in samples if key(s) == g]
         split = "test" if in_test < target else "train"
@@ -807,7 +902,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         raise DataError(f"{path} 不是有效的 JSONL：{exc}") from exc
 
 
-def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Log) -> int:
+def finalize(root: Path | None, data_dir: Path, seed: int, max_diff_lines: int, log: Log) -> int:
     cand_dir = data_dir / "candidates"
     kept: dict[str, list[dict[str, Any]]] = {}
     undecided = 0
@@ -830,7 +925,7 @@ def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Lo
         return EXIT_ERROR
     datasets = {
         "history": history_samples(kept["history"], kept.get("manual", [])),
-        "clean": [_sample("clean", c["commit"]["sha"], c["paths"], []) for c in kept["clean"]],
+        "clean": clean_samples(kept["clean"]),
     }
     if "injected" in kept:
         datasets["injected"] = injected_samples(kept["injected"])
@@ -838,11 +933,17 @@ def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Lo
     warnings: list[str] = []
     for name, samples in datasets.items():
         log(f"检查 {name} 的 {len(samples)} 个样本…")
+        dup = sorted(sid for sid, n in Counter(s["id"] for s in samples).items() if n > 1)
+        errors += [f"{name} 里有重复的样本 id {sid}（不同仓库的提交前 7 位相同）" for sid in dup]
         for s in samples:
             try:
                 where = root if "repo" not in s else repo_root(PROJECT_ROOT / s["repo"])
             except GitError as exc:
-                errors.append(f"{s['id']}：打不开工作副本（{exc}）。运行 python -m eval.inject_bugs --repo <repo> --restore")
+                hint = "运行 python -m eval.inject_bugs --repo <repo> --restore" if name == "injected" else "检查候选里的 repo"
+                errors.append(f"{s['id']}：打不开仓库 {s['repo']}（{exc}）。{hint}")
+                continue
+            if where is None:
+                errors.append(f"{s['id']}：候选没有 repo 字段，需要用 --repo 指明仓库")
                 continue
             e, w = check_sample(where, s, max_diff_lines)
             errors += e
@@ -868,7 +969,15 @@ def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Lo
     for name, samples in datasets.items():
         out = data_dir / f"{name}.jsonl"
         same_commit = (lambda s: s["base"]) if name == "injected" else None
-        assign_splits(samples, previous[name], seed, name, same_commit)
+        # history: split each number of logic bugs a third to test, so test has its share of them
+        logic_bugs = (lambda s: sum(b["category"] == "logic" for b in s["bugs"])) if name == "history" else None
+        # a third of each repository goes to test, so that both languages are in both splits
+        by_repo: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+        for s in samples:
+            by_repo[s.get("repo")].append(s)
+        for repo, group in by_repo.items():
+            tag = name if len(by_repo) == 1 else f"{name}:{repo}"  # one repository: the seed as before
+            assign_splits(group, previous[name], seed, tag, same_commit, logic_bugs)
         samples.sort(key=lambda s: (s["date"], s["id"]))
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in samples), encoding="utf-8")
@@ -889,7 +998,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m eval.build_dataset",
         description="从仓库历史生成 eval 候选（历史修复、干净改动）；人工确认后加 --finalize 写成数据集。",
     )
-    p.add_argument("--repo", required=True, help="要取样的仓库，例如 /home/shaopeng/smash_mate")
+    p.add_argument("--repo", nargs="+", type=Path,
+                   help="要取样的仓库，可以给几个，例如 eval/repos/harbor_ledger eval/repos/orbit_forge；"
+                        "--finalize 时只有候选里没写 repo 的旧数据需要它")
     p.add_argument("--rev", default="HEAD", help="只看这个提交及之前的历史，默认 HEAD")
     p.add_argument("--data-dir", type=Path, default=DATA_DIR, help=f"数据目录，默认 {DATA_DIR}")
     p.add_argument("--finalize", action="store_true", help="把标了 keep: true 的候选检查后写成数据集")
@@ -908,10 +1019,16 @@ def main(argv: list[str] | None = None) -> int:
             print(msg, file=sys.stderr, flush=True)
 
     try:
-        root = repo_root(Path(args.repo))
+        roots = [repo_root(r) for r in args.repo or []]
         if args.finalize:
-            return finalize(root, args.data_dir, args.seed, args.max_diff_lines, log)
-        return scan(root, args.rev, args.data_dir, args.max_diff_lines, args.clean_max_lines, log)
+            if len(roots) > 1:
+                raise DataError("--finalize 最多给一个 --repo（候选里写了 repo 的不需要）")
+            return finalize(roots[0] if roots else None, args.data_dir, args.seed, args.max_diff_lines, log)
+        if not roots:
+            raise DataError("扫描需要 --repo")
+        if len({r.name for r in roots}) < len(roots):
+            raise DataError("几个 --repo 的目录名相同，分不清")
+        return scan(roots, args.rev, args.data_dir, args.max_diff_lines, args.clean_max_lines, log)
     except (GitError, AccessDenied, DataError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return EXIT_ERROR

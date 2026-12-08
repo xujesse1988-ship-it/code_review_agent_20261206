@@ -1,0 +1,1820 @@
+{
+  "repo_heads": {
+    "eval/repos/harbor_ledger": "55dbbda27b7f910c572ae4616582a8fe0134e570",
+    "eval/repos/orbit_forge": "e0632cfac131bbf2fc2cb10e03cb0cb795a049fe"
+  },
+  "generated": "2026-12-08",
+  "instructions": "把要用的候选改成 \"keep\": true，不用的改成 false。一个修复改了几个 bug 时，把 bugs 拆成几条；description 写清楚缺陷是什么、什么输入会出错；删掉与缺陷无关的 locations。要换引入提交时，改 origin.sha、paths 和 locations（other_origins 里有备选及其位置）。改完运行 python -m eval.build_dataset --repo <repo> --finalize。重新扫描会保留 keep 已设置的候选上的人工修改。",
+  "candidates": [
+    {
+      "id": "fix-fd22f11",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+权限",
+        "+越权",
+        "+校验",
+        "+丢失"
+      ],
+      "fix": {
+        "sha": "fd22f115835f19fcd9601fd36a3bc6ff8d123bfe",
+        "date": "2026-11-12",
+        "subject": "fix(auth): 修复多作用域鉴权校验越权绕过与密钥轮换丢失原权限问题"
+      },
+      "origin": {
+        "sha": "48a518026c226af11fde489272254c95dc103452",
+        "date": "2026-11-10",
+        "subject": "feat(auth): 实现 API 密钥签发、轮换与作用域鉴权中间件",
+        "traced_lines": 2.0,
+        "total_diff_lines": 326
+      },
+      "paths": [
+        "server/modules/auth/middleware.ts",
+        "server/modules/auth/service.ts"
+      ],
+      "diff_lines": 146,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "多作用域鉴权用 `.some` 判断：接口要求多个 scope 时，密钥只要有其中任意一个就放行。例如要求 usage:write 和 billing:read 的接口，只有 usage:write 的密钥也能访问，越权。",
+          "locations": [
+            {
+              "file": "server/modules/auth/middleware.ts",
+              "start_line": 24,
+              "end_line": 24,
+              "kind": "removed",
+              "code": [
+                "24:     || required.some((scope) => ctx.scopes.includes(scope));"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "轮换密钥时没传 scopes，新密钥的 scopes 被设成默认的 ['usage:write']，而不是沿用旧密钥的 scopes；原来带 billing 等权限的密钥轮换后丢了权限。",
+          "locations": [
+            {
+              "file": "server/modules/auth/service.ts",
+              "start_line": 107,
+              "end_line": 107,
+              "kind": "removed",
+              "code": [
+                "107:         : (['usage:write'] as ApiScope[]);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-b01c5a0",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+分页",
+        "+错位"
+      ],
+      "fix": {
+        "sha": "b01c5a0e5381725f49386462de261b9d7c7841be",
+        "date": "2026-11-13",
+        "subject": "fix(wallet): 修复流水游标分页 nextCursor 取值错位导致漏读记录"
+      },
+      "origin": {
+        "sha": "ea60c2cba647e49adf24ef3c11994e45e8cd2196",
+        "date": "2026-11-11",
+        "subject": "feat(wallet): 实现预付钱包充值、扣款流水与游标分页查询",
+        "traced_lines": 1.0,
+        "total_diff_lines": 401
+      },
+      "paths": [
+        "server/modules/wallet/service.ts"
+      ],
+      "diff_lines": 149,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "流水分页多查一条（limit + 1）来判断 hasMore，但 nextCursor 取的是多查的那一条（rows 的最后一项），而不是本页的最后一项（items 的最后一项）；用 nextCursor 翻下一页会跳过一条记录。",
+          "locations": [
+            {
+              "file": "server/modules/wallet/service.ts",
+              "start_line": 146,
+              "end_line": 146,
+              "kind": "removed",
+              "code": [
+                "146:     const nextCursor = hasMore ? String(rows[rows.length - 1]!.seq) : null;"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-904b755",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+竞态"
+      ],
+      "fix": {
+        "sha": "904b7552005f2ec02d695ef584c78b3a856901ea",
+        "date": "2026-11-14",
+        "subject": "fix(wallet): 修复部分实扣未全额解冻剩余额度及并发冻结超额竞态"
+      },
+      "origin": {
+        "sha": "cf0c6e1029f419027146c6fb9129109b5b052bbb",
+        "date": "2026-11-11",
+        "subject": "feat(wallet): 实现预授权额度冻结、部分实扣与释放状态机",
+        "traced_lines": 4.0,
+        "total_diff_lines": 297
+      },
+      "paths": [
+        "server/modules/wallet/holds.ts"
+      ],
+      "diff_lines": 250,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "创建冻结单时先检查可用余额，中间 await 风控钩子，再在事务里无条件增加 held_cents；检查和写入不是原子的，两个并发冻结都能通过检查，冻结总额超过可用余额。",
+          "locations": [
+            {
+              "file": "server/modules/wallet/holds.ts",
+              "start_line": 126,
+              "end_line": 128
+            },
+            {
+              "file": "server/modules/wallet/holds.ts",
+              "start_line": 137,
+              "end_line": 139,
+              "kind": "removed",
+              "code": [
+                "137:       this.db.prepare(",
+                "138:         'UPDATE wallets SET held_cents = held_cents + ?, updated_at = ? WHERE workspace_id = ?',",
+                "139:       ).run(input.amountCents, nowIso, input.workspaceId);"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "部分实扣只从 held_cents 里减去实扣金额，没有释放整笔冻结；冻结 100 实扣 60 后，剩下的 40 永远留在 held_cents 里，可用余额少了 40。",
+          "locations": [
+            {
+              "file": "server/modules/wallet/holds.ts",
+              "start_line": 201,
+              "end_line": 201,
+              "kind": "removed",
+              "code": [
+                "201:       `).run(actualCapture, actualCapture, nowIso, workspaceId, actualCapture);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-d29a256",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+越权",
+        "+泄[漏露]"
+      ],
+      "fix": {
+        "sha": "d29a256f9cd336d27414086b9276eeb5ed1a4a49",
+        "date": "2026-11-14",
+        "subject": "fix(projects): 修复机密变量接口越权返回明文及前缀顺序导致日志脱敏泄露"
+      },
+      "origin": {
+        "sha": "235b7a4caa07d8e687d6d60d0d528576c02af9ff",
+        "date": "2026-11-12",
+        "subject": "feat(projects): 实现项目成员角色管理、机密变量存储与日志脱敏器",
+        "traced_lines": 2.0,
+        "total_diff_lines": 407
+      },
+      "paths": [
+        "src/orbit_forge/projects/masking.py",
+        "src/orbit_forge/projects/service.py"
+      ],
+      "diff_lines": 148,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "读取机密变量时，能看明文的角色里包含 reader；reader 拿到机密的明文，按文档应看到打码后的值。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/projects/service.py",
+              "start_line": 90,
+              "end_line": 90,
+              "kind": "removed",
+              "code": [
+                "90:         if var.is_secret and member.role not in (\"admin\", \"maintainer\", \"reader\"):"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "security",
+          "description": "日志脱敏按机密注册的顺序逐个替换；一个机密是另一个的前缀时，先替换短的会把长机密拆开，长机密剩下的部分以明文留在日志里。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/projects/masking.py",
+              "start_line": 26,
+              "end_line": 26,
+              "kind": "removed",
+              "code": [
+                "26:         for secret in self._secrets:"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-d2f791f",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+错误"
+      ],
+      "fix": {
+        "sha": "d2f791f60eb816fa4e8a04b9822a998f1078e14e",
+        "date": "2026-11-15",
+        "subject": "fix(dag): 修复菱形依赖图在环检测中被误判为循环依赖的逻辑错误"
+      },
+      "origin": {
+        "sha": "f1d2c85a049709f1181f6940aaa191e944ff6592",
+        "date": "2026-11-13",
+        "subject": "feat(dag): 实现流水线拓扑图解析、依赖校验与分层规划器",
+        "traced_lines": 3.0,
+        "total_diff_lines": 210
+      },
+      "paths": [
+        "src/orbit_forge/dag/planner.py"
+      ],
+      "diff_lines": 72,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "环检测把 path 当成全局集合，只加不删，也不跳过已经访问完的节点；菱形依赖（B、C 都依赖 D，A 依赖 B 和 C）第二次访问 D 时被误判为环，合法的流水线被拒绝。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/dag/planner.py",
+              "start_line": 33,
+              "end_line": 37,
+              "kind": "removed",
+              "code": [
+                "33:     if node in path:",
+                "35:     path.add(node)",
+                "37:         _visit_node(spec, dep, path, done)"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-069b48c",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+越权",
+        "+校验"
+      ],
+      "fix": {
+        "sha": "069b48cb69ad90d5ec76ffb47bbcaca2b240d9fc",
+        "date": "2026-11-16",
+        "subject": "fix(http): 修复冻结单查询与释放接口缺少工作区归属校验的越权漏洞"
+      },
+      "origin": {
+        "sha": "a545df76c87a04063c6a9d8332a7b0bfa35ce2b2",
+        "date": "2026-11-14",
+        "subject": "feat(http): 搭建服务端 HTTP 路由并接入工作区钱包与冻结单接口",
+        "traced_lines": 2.0,
+        "total_diff_lines": 260
+      },
+      "paths": [
+        "server/app.ts"
+      ],
+      "diff_lines": 190,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "按 id 查询冻结单的接口只检查冻结单存在，没检查它属于 URL 里的工作区；拿到别的工作区的 holdId 就能读到对方的冻结单。",
+          "locations": [
+            {
+              "file": "server/app.ts",
+              "start_line": 125,
+              "end_line": 125,
+              "kind": "removed",
+              "code": [
+                "125:         if (!hold) {"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "security",
+          "description": "释放冻结单的接口同样没检查冻结单属于当前工作区；可以释放别的工作区的冻结单。",
+          "locations": [
+            {
+              "file": "server/app.ts",
+              "start_line": 149,
+              "end_line": 149,
+              "kind": "removed",
+              "code": [
+                "149:         if (!existing) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-6321e61",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+上限",
+        "+无法",
+        "+越界"
+      ],
+      "fix": {
+        "sha": "6321e61e159866645c8461b8052cd95e529ea54e",
+        "date": "2026-11-17",
+        "subject": "fix(runs): 修复含跳过步骤的流水线无法收敛终态及重试次数上限越界问题"
+      },
+      "origin": {
+        "sha": "6db89c4a31d9208d6d2dbd0ae7844620f57b28b5",
+        "date": "2026-11-14",
+        "subject": "feat(runs): 实现流水线运行编排器、步骤状态流转与失败重试",
+        "traced_lines": 2.0,
+        "total_diff_lines": 462
+      },
+      "paths": [
+        "src/orbit_forge/runs/orchestrator.py"
+      ],
+      "diff_lines": 168,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "失败后是否重试的条件写成 attempt <= max_retries + 1，比上限多重试一次。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/runs/orchestrator.py",
+              "start_line": 96,
+              "end_line": 96,
+              "kind": "removed",
+              "code": [
+                "96:         if step.attempt <= step.max_retries + 1:"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "判定运行成功要求所有步骤都是 succeeded；有步骤被跳过（skipped）时运行永远停在 running，无法进入终态。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/runs/orchestrator.py",
+              "start_line": 163,
+              "end_line": 163,
+              "kind": "removed",
+              "code": [
+                "163:         elif all(s.status == \"succeeded\" for s in steps):"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-3928d6a",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+竞态",
+        "+事务"
+      ],
+      "fix": {
+        "sha": "3928d6a910462ae9985a9376db6ac3ee93ff8059",
+        "date": "2026-11-18",
+        "subject": "fix(runs): 修复并发组配额领取未加事务写锁导致超额并发运行的竞态"
+      },
+      "origin": {
+        "sha": "be24d2b4feb955f8233a7f167346ad453ce30efc",
+        "date": "2026-11-16",
+        "subject": "feat(runs): 实现并发组排队配额控制器",
+        "traced_lines": 1.0,
+        "total_diff_lines": 131
+      },
+      "paths": [
+        "src/orbit_forge/runs/concurrency.py"
+      ],
+      "diff_lines": 84,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "检查并发组名额和提升运行状态不在写事务里；两个运行并发领取同一并发组的最后一个名额时都能成功，超过并发上限。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/runs/concurrency.py",
+              "start_line": 35,
+              "end_line": 35,
+              "kind": "removed",
+              "code": [
+                "35:         return self._check_and_promote(self._db.connection, run, now_iso)"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-a98540e",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+缓存失效",
+        "+不一致",
+        "+不匹配",
+        "+分页"
+      ],
+      "fix": {
+        "sha": "a98540ef4161398da255147bab9904e4be2fe200",
+        "date": "2026-11-18",
+        "subject": "fix(client): 修复钱包流水分页解包契约不匹配与充值缓存失效键不一致"
+      },
+      "origin": {
+        "sha": "8ee1d4a085c1d894672e9ed8a5c762262ad4b40f",
+        "date": "2026-11-15",
+        "subject": "feat(client): 实现钱包客户端 SDK 与前端 BillingStore 状态管理",
+        "traced_lines": 3.0,
+        "total_diff_lines": 146
+      },
+      "paths": [
+        "client/stores/billing-store.ts",
+        "client/wallet-sdk.ts"
+      ],
+      "diff_lines": 99,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "充值后按前缀 ['wallet-summary', workspaceId] 失效缓存，而钱包摘要的缓存键是 ['wallet', workspaceId, 'summary']；前缀对不上，充值后仍读到旧余额。",
+          "locations": [
+            {
+              "file": "client/stores/billing-store.ts",
+              "start_line": 23,
+              "end_line": 23,
+              "kind": "removed",
+              "code": [
+                "23:     this.cache.invalidatePrefix(['wallet-summary', workspaceId]);"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "服务端流水接口返回分页对象 {items, nextCursor, hasMore}，SDK 却当成数组接收，再包成 {items: entries, nextCursor: null, hasMore: false}；items 变成整个分页对象，而且永远翻不到下一页。",
+          "locations": [
+            {
+              "file": "client/wallet-sdk.ts",
+              "start_line": 42,
+              "end_line": 43,
+              "kind": "removed",
+              "code": [
+                "42:     const entries = await this.client.get<LedgerEntry[]>(path, query);",
+                "43:     return { items: entries, nextCursor: null, hasMore: false };"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-55b54e6",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+错误"
+      ],
+      "fix": {
+        "sha": "55b54e63febeb3a72b6d1a92df807f99636db614",
+        "date": "2026-11-19",
+        "subject": "fix(pricing): 修复阶梯计费跨档位边界漏算起算单位的计费错误"
+      },
+      "origin": {
+        "sha": "d27536ff991ef67ad9a854dca0cff520266bcab4",
+        "date": "2026-11-16",
+        "subject": "feat(pricing): 实现阶梯计费套餐配置与分段累进费用计算器",
+        "traced_lines": 1.0,
+        "total_diff_lines": 310
+      },
+      "paths": [
+        "server/modules/pricing/calculator.ts"
+      ],
+      "diff_lines": 57,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "阶梯是从 1 开始的闭区间，每档单位数应为 upper - fromUnit + 1；代码对 fromUnit 不为 1 的档位用了 upper - fromUnit，每档少算一个单位。例如第二档 1001-5000、用量 5000 时只算 3999 个单位。",
+          "locations": [
+            {
+              "file": "server/modules/pricing/calculator.ts",
+              "start_line": 20,
+              "end_line": 20,
+              "kind": "removed",
+              "code": [
+                "20:     const tierUnits = tier.fromUnit === 1 ? upper : upper - tier.fromUnit;"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-7556ecb",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+校验",
+        "+死循环"
+      ],
+      "fix": {
+        "sha": "7556ecbc556fe643c013c2353c24326b1bdacd48",
+        "date": "2026-11-19",
+        "subject": "fix(workers): 修复完成步骤漏校验租约纪元号及超时回收无限重试死循环"
+      },
+      "origin": {
+        "sha": "19ac01dfb3f23b309a4e55ecfef4597c3e830bfc",
+        "date": "2026-11-16",
+        "subject": "feat(workers): 实现 Worker 租约分配、纪元号校验与超时回收",
+        "traced_lines": 4.0,
+        "total_diff_lines": 308
+      },
+      "paths": [
+        "src/orbit_forge/workers/coordinator.py",
+        "src/orbit_forge/workers/lease_store.py"
+      ],
+      "diff_lines": 221,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "完成步骤时只校验 worker_id 和状态，没校验 lease_epoch；租约过期后被重新分配（纪元号变了），持有旧纪元号的 worker 仍能把步骤标记为完成。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/workers/lease_store.py",
+              "start_line": 145,
+              "end_line": 147,
+              "kind": "removed",
+              "code": [
+                "145:                     AND status IN ('leased', 'running')",
+                "147:                 (run_id, step_key, worker_id),"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "回收超时租约时总是把步骤改回 ready，不检查重试次数；一直超时的步骤会被无限次重新调度。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/workers/coordinator.py",
+              "start_line": 38,
+              "end_line": 41,
+              "kind": "removed",
+              "code": [
+                "38:                     \"UPDATE step_runs SET status = 'ready', lease_worker_id = NULL, \"",
+                "41:                     (run_id, step_key),"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-45a00b8",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+无法"
+      ],
+      "fix": {
+        "sha": "45a00b8637dcd2d9d9c7568e4d8a0840002b6763",
+        "date": "2026-11-21",
+        "subject": "fix(runs): 修复取消运行未标记执行中步骤导致心跳无法感知中止指令"
+      },
+      "origin": {
+        "sha": "77361a400e56c1b5f7672745a6dddba8d63495db",
+        "date": "2026-11-18",
+        "subject": "feat(runs): 实现流水线主动取消与未执行步骤级联中止服务",
+        "traced_lines": 2.0,
+        "total_diff_lines": 109
+      },
+      "paths": [
+        "src/orbit_forge/runs/canceller.py"
+      ],
+      "diff_lines": 61,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "取消运行时只把 pending、ready 的步骤标为 cancelled，没给 leased、running 的步骤设 cancel_requested；正在执行的步骤通过心跳收不到取消指令，会一直跑完。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/runs/canceller.py",
+              "start_line": 40,
+              "end_line": 41,
+              "kind": "removed",
+              "code": [
+                "40:                 SET status = 'cancelled', error_message = ?, finished_at = COALESCE(finished_at, ?)",
+                "41:                 WHERE run_id = ? AND status IN ('pending', 'ready')"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-d69a10a",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+上限"
+      ],
+      "fix": {
+        "sha": "d69a10a32951cdb76cc04dd8bb9c23ba0a39484a",
+        "date": "2026-11-21",
+        "subject": "fix(pricing): 修复固定面额优惠券折扣未受账单小计上限约束导致负金额"
+      },
+      "origin": {
+        "sha": "9846b2d7454146ee79c320a576e8aee7badf6342",
+        "date": "2026-11-17",
+        "subject": "feat(pricing): 实现优惠券核销规则、满减门槛与折扣上限计算",
+        "traced_lines": 1.0,
+        "total_diff_lines": 256
+      },
+      "paths": [
+        "server/modules/pricing/coupons.ts"
+      ],
+      "diff_lines": 221,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "固定面额优惠券直接返回 amountOffCents，没有以账单小计为上限；小计 3000 分时用 5000 分的券，折扣是 5000 分，超过小计。",
+          "locations": [
+            {
+              "file": "server/modules/pricing/coupons.ts",
+              "start_line": 184,
+              "end_line": 184,
+              "kind": "removed",
+              "code": [
+                "184:       return coupon.amountOffCents;"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-20e67c9",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+校验",
+        "+泄[漏露]",
+        "+失败"
+      ],
+      "fix": {
+        "sha": "20e67c9082a013cfac3b9397621fd6129f23f41e",
+        "date": "2026-11-22",
+        "subject": "fix(artifacts): 修复流式上传超限或校验失败时未关闭句柄与遗留临时文件泄漏"
+      },
+      "origin": {
+        "sha": "aaa41271f110cabfb6a5b8783a533acd8a0cb8fe",
+        "date": "2026-11-20",
+        "subject": "feat(artifacts): 实现内容寻址制品流式写入、大小配额与摘要校验",
+        "traced_lines": 1.0,
+        "total_diff_lines": 275
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/storage.py"
+      ],
+      "diff_lines": 100,
+      "bugs": [
+        {
+          "category": "resource",
+          "description": "流式写入超过大小上限或摘要校验失败时，_copy_and_hash 抛异常，临时文件的 fd 没有关闭，staging 目录里的临时文件也没有删除。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/artifacts/storage.py",
+              "start_line": 75,
+              "end_line": 75,
+              "kind": "removed",
+              "code": [
+                "75:         digest, total = self._copy_and_hash(fd, stream, max_bytes, expected_sha256)"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-f194987",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+缺失",
+        "+泄[漏露]"
+      ],
+      "fix": {
+        "sha": "f194987444504833b9f77b471c7c49e3a39b4a44",
+        "date": "2026-11-22",
+        "subject": "fix(metering): 修复幂等键缺失租户隔离及异常分支进行中锁泄漏问题"
+      },
+      "origin": {
+        "sha": "509962eb655af1ebbef3cf0ab843b876c47699c9",
+        "date": "2026-11-19",
+        "subject": "feat(metering): 实现高并发用量上报、幂等键去重与批次入库",
+        "traced_lines": 3.0,
+        "total_diff_lines": 251
+      },
+      "paths": [
+        "server/modules/metering/ingestor.ts"
+      ],
+      "diff_lines": 83,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "进行中请求的去重键只用 idempotencyKey，没带 workspaceId；两个租户用同一个幂等键并发上报时，后到的租户直接拿到先到租户的记录，自己的用量没有入库。",
+          "locations": [
+            {
+              "file": "server/modules/metering/ingestor.ts",
+              "start_line": 37,
+              "end_line": 37,
+              "kind": "removed",
+              "code": [
+                "37:     const flightKey = event.idempotencyKey;"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "只在 persistSingle 成功（.then）时才把键从 inFlight 里删除；入库失败后这个键一直留在 inFlight 里，之后同一幂等键的重试都拿到那个失败的 promise，永远无法成功。",
+          "locations": [
+            {
+              "file": "server/modules/metering/ingestor.ts",
+              "start_line": 43,
+              "end_line": 45,
+              "kind": "removed",
+              "code": [
+                "43:     const pending = this.persistSingle(event).then((record) => {",
+                "45:       return record;"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-27ac360",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+错位"
+      ],
+      "fix": {
+        "sha": "27ac360005714d4dbece18ffbba57504d41dcf04",
+        "date": "2026-11-23",
+        "subject": "fix(metering): 修复用量时间桶聚合使用本地时区导致跨日账期错位"
+      },
+      "origin": {
+        "sha": "e700c81d3328bdc6c3ed072808c8f79880c3f582",
+        "date": "2026-11-20",
+        "subject": "feat(metering): 实现按小时与按自然日窗口聚合的用量统计查询",
+        "traced_lines": 2.0,
+        "total_diff_lines": 119
+      },
+      "paths": [
+        "server/modules/metering/aggregator.ts"
+      ],
+      "diff_lines": 62,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "按小时和按天分桶用的是本地时区（getFullYear、getHours 和 new Date(年, 月, 日, ...)）；服务器不在 UTC 时桶的边界偏移，用量被算进错误的小时或日期。",
+          "locations": [
+            {
+              "file": "server/modules/metering/aggregator.ts",
+              "start_line": 24,
+              "end_line": 26,
+              "kind": "removed",
+              "code": [
+                "24:     return new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), 0, 0, 0).toISOString();",
+                "26:   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).toISOString();"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-f2c5913",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+校验"
+      ],
+      "fix": {
+        "sha": "f2c5913e3f87b6e388e98be257dd5760631043cd",
+        "date": "2026-11-23",
+        "subject": "fix(artifacts): 修复归档解压前缀校验绕过与未拦截符号链接的路径穿越漏洞"
+      },
+      "origin": {
+        "sha": "d831a359eabe1d81a0783badc5530f8d7e4c2968",
+        "date": "2026-11-20",
+        "subject": "feat(artifacts): 实现制品目录归档打包与安全解压导入器",
+        "traced_lines": 1.0,
+        "total_diff_lines": 78
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/archiver.py"
+      ],
+      "diff_lines": 40,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "路径检查用字符串前缀 startswith(dest_root)；dest_root 为 /data/out 时，条目 ../out-evil/x 解析成 /data/out-evil/x，也能通过检查，被写到目标目录之外。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/artifacts/archiver.py",
+              "start_line": 33,
+              "end_line": 33,
+              "kind": "removed",
+              "code": [
+                "33:             if not str(target).startswith(str(dest_root)):"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "security",
+          "description": "解压时没有拒绝符号链接和硬链接条目；归档里先放一个指向目录外的链接，再写经过这个链接的路径，就能把文件写到目标目录之外。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/artifacts/archiver.py",
+              "start_line": 31,
+              "end_line": 33
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-1b7ae2a",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+泄[漏露]"
+      ],
+      "fix": {
+        "sha": "1b7ae2ad6f00bfafd8b449195b1202db50f71dea",
+        "date": "2026-11-25",
+        "subject": "fix(client): 修复用量缓冲客户端关闭后重试定时器未清理的资源泄漏"
+      },
+      "origin": {
+        "sha": "05807b3853e4809c681ac385f1ad62d74ccd7efc",
+        "date": "2026-11-21",
+        "subject": "feat(client): 新增客户端批量用量上报缓冲器与失败自动重试",
+        "traced_lines": 3.0,
+        "total_diff_lines": 126
+      },
+      "paths": [
+        "client/metering-sdk.ts"
+      ],
+      "diff_lines": 83,
+      "bugs": [
+        {
+          "category": "resource",
+          "description": "close() 只清了 flushTimer，没有清掉失败后安排的 retryTimer，scheduleRetry 也不检查是否已关闭；关闭后重试定时器仍会触发 flush，定时器泄漏，关闭后还在发请求。",
+          "locations": [
+            {
+              "file": "client/metering-sdk.ts",
+              "start_line": 66,
+              "end_line": 71,
+              "kind": "removed",
+              "code": [
+                "66:     if (this.retryTimer !== null) {",
+                "71:       void this.flush();"
+              ]
+            },
+            {
+              "file": "client/metering-sdk.ts",
+              "start_line": 81,
+              "end_line": 81,
+              "kind": "removed",
+              "code": [
+                "81:     await this.flush();"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-d3f5753",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+未检查",
+        "+计数"
+      ],
+      "fix": {
+        "sha": "d3f5753d89082bceac1af87b8240057f7d772de7",
+        "date": "2026-11-25",
+        "subject": "fix(artifacts): 修复垃圾回收未检查跨运行共享块引用计数导致误删有效制品文件"
+      },
+      "origin": {
+        "sha": "3d266528c3ecf3091712f844a85f1cf9b9c955bf",
+        "date": "2026-11-22",
+        "subject": "feat(artifacts): 实现过期制品元数据清理与底层块垃圾回收器",
+        "traced_lines": 1.0,
+        "total_diff_lines": 115
+      },
+      "paths": [
+        "src/orbit_forge/artifacts/gc.py"
+      ],
+      "diff_lines": 56,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "垃圾回收删除过期制品的底层块之前，不检查这个块是否还被其他制品引用；内容相同的制品共享同一个块，清理一个过期制品会删掉仍然有效的制品的内容。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/artifacts/gc.py",
+              "start_line": 54,
+              "end_line": 54,
+              "kind": "removed",
+              "code": [
+                "54:             if self._store.delete_blob(sha):"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-74189df",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+错误"
+      ],
+      "fix": {
+        "sha": "74189df87d739d20ee82999aa067c92a1e304bda",
+        "date": "2026-11-26",
+        "subject": "fix(schedules): 修复 Cron 区间步进表达式未按起始值偏移取模的计算错误"
+      },
+      "origin": {
+        "sha": "87a8103f53ab4be5ccb14122a8c22f1e15d0d631",
+        "date": "2026-11-24",
+        "subject": "feat(schedules): 实现五段式 Cron 表达式解析器与匹配引擎",
+        "traced_lines": 1.0,
+        "total_diff_lines": 134
+      },
+      "paths": [
+        "src/orbit_forge/schedules/cron.py"
+      ],
+      "diff_lines": 108,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "区间步进 a-b/n 用 v % n == 0 选值，应从起点算 (v - a) % n == 0；例如 1-10/3 应得到 1、4、7、10，实际得到 3、6、9。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/schedules/cron.py",
+              "start_line": 29,
+              "end_line": 29,
+              "kind": "removed",
+              "code": [
+                "29:         return {v for v in range(start, end + 1) if v % step == 0}"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-e3b5037",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+计数",
+        "+失败"
+      ],
+      "fix": {
+        "sha": "e3b5037f108b96c1e7d88e3e8a617261986b54ba",
+        "date": "2026-11-26",
+        "subject": "fix(invoice): 修复钱包扣款失败时优惠券核销计数未回滚导致重试失效"
+      },
+      "origin": {
+        "sha": "43fcc5b01cdb393eb796e70f9f9353a15d7d3132",
+        "date": "2026-11-23",
+        "subject": "feat(invoice): 实现账单周期结算生成、优惠券核销与钱包自动扣款",
+        "traced_lines": 5.0,
+        "total_diff_lines": 373
+      },
+      "paths": [
+        "server/modules/invoice/generator.ts"
+      ],
+      "diff_lines": 115,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "核销优惠券与写账单、扣钱包不在同一个事务里；钱包扣款失败时账单回滚了，优惠券的核销次数却已经加上，重试时券可能已经用完。",
+          "locations": [
+            {
+              "file": "server/modules/invoice/generator.ts",
+              "start_line": 51,
+              "end_line": 55,
+              "kind": "removed",
+              "code": [
+                "51:     const discountCents = input.couponCode",
+                "52:       ? this.couponService.redeemCoupon(input.couponCode, input.workspaceId, calc.subtotalCents, invoiceId)",
+                "53:       : 0;",
+                "54:     const totalCents = Math.max(0, calc.subtotalCents - discountCents);",
+                "55:     return this.persistAndDebit(invoiceId, input, calc, discountCents, totalCents);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-62ab7c0",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+校验",
+        "+遗漏",
+        "+上限"
+      ],
+      "fix": {
+        "sha": "62ab7c0c3496496925233b76627e13d6eb898b92",
+        "date": "2026-11-27",
+        "subject": "fix(invoice): 修复多次部分退款上限校验遗漏历史已退金额导致超额退费"
+      },
+      "origin": {
+        "sha": "11760ef951da94824d5e817825c1cc8a2fe72538",
+        "date": "2026-11-24",
+        "subject": "feat(invoice): 实现已付账单全额与部分退款及余额退回服务",
+        "traced_lines": 1.0,
+        "total_diff_lines": 210
+      },
+      "paths": [
+        "server/modules/invoice/refunds.ts"
+      ],
+      "diff_lines": 146,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "部分退款只检查本次金额不超过 paidCents，没减去已退金额；对同一账单多次部分退款，累计退款可以超过实付金额。",
+          "locations": [
+            {
+              "file": "server/modules/invoice/refunds.ts",
+              "start_line": 107,
+              "end_line": 107,
+              "kind": "removed",
+              "code": [
+                "107:       if (input.amountCents > invoice.paidCents) {"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-a9ecd08",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+错误",
+        "+过滤"
+      ],
+      "fix": {
+        "sha": "a9ecd081581006fcdf123317f8aa1022ee45e6a6",
+        "date": "2026-11-27",
+        "subject": "fix(schedules): 修复关闭补发模式时停机恢复未过滤历史积压窗口导致重复触发错误"
+      },
+      "origin": {
+        "sha": "018a0e3f514169bdd83691ca77851cf3a5c02e49",
+        "date": "2026-11-24",
+        "subject": "feat(schedules): 实现定时触发调度器与停机恢复补发控制逻辑",
+        "traced_lines": 1.0,
+        "total_diff_lines": 153
+      },
+      "paths": [
+        "src/orbit_forge/schedules/dispatcher.py"
+      ],
+      "diff_lines": 106,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "关闭补发（catch_up 为假）时，停机恢复后仍把错过的所有时间点都触发一遍，应只触发最近的一个。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/schedules/dispatcher.py",
+              "start_line": 92,
+              "end_line": 92,
+              "kind": "removed",
+              "code": [
+                "92:                 slots_to_fire = matching_slots"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-032dee0",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+泄[漏露]"
+      ],
+      "fix": {
+        "sha": "032dee0eedfb9512e0bbc303e8e1f511f2e41046",
+        "date": "2026-11-28",
+        "subject": "fix(invoice): 修复账单导出异常提前退出导致文件句柄泄漏与临时文件残留"
+      },
+      "origin": {
+        "sha": "e27e7e06d602845bbdce65869c570555d147aa03",
+        "date": "2026-11-25",
+        "subject": "feat(invoice): 实现账单明细快照流式文件导出器",
+        "traced_lines": 3.0,
+        "total_diff_lines": 104
+      },
+      "paths": [
+        "server/modules/invoice/exporter.ts"
+      ],
+      "diff_lines": 54,
+      "bugs": [
+        {
+          "category": "resource",
+          "description": "写 CSV 或改名时抛异常，文件句柄不会关闭，staging 目录里的临时文件也不会删除。",
+          "locations": [
+            {
+              "file": "server/modules/invoice/exporter.ts",
+              "start_line": 48,
+              "end_line": 50,
+              "kind": "removed",
+              "code": [
+                "48:     this.writeCsvLines(fd, invoice.lines);",
+                "49:     this.fsOps.closeSync(fd);",
+                "50:     this.fsOps.renameSync(stagingPath, targetPath);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-22f0836",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+越权",
+        "+校验"
+      ],
+      "fix": {
+        "sha": "22f0836690ca43608b1cbecbdf0075c455aa819c",
+        "date": "2026-11-29",
+        "subject": "fix(api): 修复制品内容下载接口未校验项目归属导致跨项目越权读取漏洞"
+      },
+      "origin": {
+        "sha": "82ff602798da122fcd83d76141d5f30d572f1545",
+        "date": "2026-11-26",
+        "subject": "feat(api): 搭建 HTTP 服务端路由并开放项目运行与制品下载接口",
+        "traced_lines": 2.0,
+        "total_diff_lines": 345
+      },
+      "paths": [
+        "src/orbit_forge/api/handlers.py"
+      ],
+      "diff_lines": 152,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "下载制品内容只校验调用者是 URL 里项目的成员，没校验制品属于这个项目；成员可以用别的项目的 artifact_id 读取其他项目的制品。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 149,
+              "end_line": 150,
+              "kind": "removed",
+              "code": [
+                "149:         if artifact is None:",
+                "150:             raise NotFoundError(f\"Artifact '{artifact_id}' not found\")"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-d8abfdd",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+不一致"
+      ],
+      "fix": {
+        "sha": "d8abfdd121832baddcfdb13c39d5c0d34d80816a",
+        "date": "2026-11-29",
+        "subject": "fix(client): 修复账单退款 SDK 请求与响应字段名和服务端接口不一致问题"
+      },
+      "origin": {
+        "sha": "9048ea49ee33609fea626d6e2c3252f0dff389e7",
+        "date": "2026-11-27",
+        "subject": "feat(client): 新增账单查询与自助退款客户端 SDK 并接入路由",
+        "traced_lines": 3.0,
+        "total_diff_lines": 144
+      },
+      "paths": [
+        "client/invoice-sdk.ts"
+      ],
+      "diff_lines": 49,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "退款请求体的字段写成 refundAmountCents，服务端要求的是 amountCents；请求被服务端以 400 拒绝。",
+          "locations": [
+            {
+              "file": "client/invoice-sdk.ts",
+              "start_line": 38,
+              "end_line": 38
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "读取退款响应时用 totalRefundedCents，服务端返回的字段是 refundedCents；返回给调用方的 refundedCents 是 undefined。",
+          "locations": [
+            {
+              "file": "client/invoice-sdk.ts",
+              "start_line": 33,
+              "end_line": 33
+            },
+            {
+              "file": "client/invoice-sdk.ts",
+              "start_line": 45,
+              "end_line": 45,
+              "kind": "removed",
+              "code": [
+                "45:       refundedCents: raw.totalRefundedCents,"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-2b69fc5",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+原子",
+        "+校验"
+      ],
+      "fix": {
+        "sha": "2b69fc58df6044f6cbe3478960e5ed72e0420a5b",
+        "date": "2026-11-30",
+        "subject": "fix(webhook): 修复并发分发器领取投递任务缺少原子状态校验导致重复投递"
+      },
+      "origin": {
+        "sha": "08e43996ad13d28e81d4f21ec3ba5629d0facc09",
+        "date": "2026-11-28",
+        "subject": "feat(webhook): 实现异步投递任务队列、退避重排与并发分发器",
+        "traced_lines": 2.0,
+        "total_diff_lines": 384
+      },
+      "paths": [
+        "server/modules/webhook/dispatcher.ts"
+      ],
+      "diff_lines": 145,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "领取投递任务的 UPDATE 没带 status 条件，调用方也不看是否真的改到了行；两个分发器并发时都能领取同一条待投递任务，同一个 webhook 被投递两次。",
+          "locations": [
+            {
+              "file": "server/modules/webhook/dispatcher.ts",
+              "start_line": 78,
+              "end_line": 78,
+              "kind": "removed",
+              "code": [
+                "78:       \"UPDATE webhook_deliveries SET status = 'delivering', updated_at = ? WHERE id = ?\","
+              ]
+            },
+            {
+              "file": "server/modules/webhook/dispatcher.ts",
+              "start_line": 95,
+              "end_line": 95,
+              "kind": "removed",
+              "code": [
+                "95:       this.claimDelivery(item.id, nowIso);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-35815e5",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+不一致",
+        "+分页"
+      ],
+      "fix": {
+        "sha": "35815e500e0e7c1d6ad9f545864e6e2488cf9cba",
+        "date": "2026-11-30",
+        "subject": "fix(api): 修复运行列表分页返回字段名与耗时毫秒单位和接口契约不一致"
+      },
+      "origin": {
+        "sha": "eec5a97b3b869c1f127e9a7ea82af3081f36b059",
+        "date": "2026-11-27",
+        "subject": "feat(api): 实现项目运行历史分页列表与耗时统计序列化接口",
+        "traced_lines": 2.0,
+        "total_diff_lines": 133
+      },
+      "paths": [
+        "src/orbit_forge/api/handlers.py"
+      ],
+      "diff_lines": 64,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "duration_ms 实际填的是秒数（round(elapsed, 3)），没有乘 1000；接口契约要求毫秒整数。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 172,
+              "end_line": 172,
+              "kind": "removed",
+              "code": [
+                "172:             duration_ms = round(elapsed, 3)"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "运行列表返回的字段是 runs 和 cursor，接口契约规定的是 items 和 next_cursor；按契约取不到列表和下一页游标。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 216,
+              "end_line": 216,
+              "kind": "removed",
+              "code": [
+                "216:         return {\"runs\": items, \"cursor\": next_cursor}"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-c74c4d7",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+权限"
+      ],
+      "fix": {
+        "sha": "c74c4d706c7dc0b05b05917d161837719d2a0575",
+        "date": "2026-11-30",
+        "subject": "fix(client): 修复快速切换工作区时乱序响应覆盖权限状态与旧缓存未清理"
+      },
+      "origin": {
+        "sha": "b22d6cd98339bb0e9d44ac73c1c7fbdd914f0f3d",
+        "date": "2026-11-29",
+        "subject": "feat(client): 实现前端多工作区切换 Store 与当前角色权限状态同步",
+        "traced_lines": 4.0,
+        "total_diff_lines": 97
+      },
+      "paths": [
+        "client/stores/workspace-store.ts"
+      ],
+      "diff_lines": 64,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "快速连续切换工作区时，没有用序号丢弃过期的响应（beginSwitch 恒返回 0，applyContext 不比较）；先发出的请求后返回，会用旧工作区的角色和权限覆盖当前状态。",
+          "locations": [
+            {
+              "file": "client/stores/workspace-store.ts",
+              "start_line": 46,
+              "end_line": 49
+            },
+            {
+              "file": "client/stores/workspace-store.ts",
+              "start_line": 52,
+              "end_line": 54
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "切换到另一个工作区时没有失效旧工作区的 ['wallet', 旧 id] 缓存（cache 传进来了但没用）；切回旧工作区时读到过期的钱包数据。",
+          "locations": [
+            {
+              "file": "client/stores/workspace-store.ts",
+              "start_line": 57,
+              "end_line": 58
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-e924729",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+报错",
+        "+校验"
+      ],
+      "fix": {
+        "sha": "e92472959e60019ac67889314f5968a71b1746c9",
+        "date": "2026-11-30",
+        "subject": "fix(webhook): 修复验签校验未拦截未来时间戳重放及签名长度不等报错崩溃"
+      },
+      "origin": {
+        "sha": "ae5f71288cd380313a76667c28e385509f0633f5",
+        "date": "2026-11-28",
+        "subject": "feat(webhook): 实现事件载荷 HMAC 签名生成与回调验签工具",
+        "traced_lines": 2.0,
+        "total_diff_lines": 112
+      },
+      "paths": [
+        "server/modules/webhook/signer.ts"
+      ],
+      "diff_lines": 59,
+      "bugs": [
+        {
+          "category": "security",
+          "description": "时间戳检查只拦截过旧的签名（now - ts > tolerance），时间戳在未来的签名一直有效；带未来时间戳的请求可以在很长时间里被重放。",
+          "locations": [
+            {
+              "file": "server/modules/webhook/signer.ts",
+              "start_line": 51,
+              "end_line": 51,
+              "kind": "removed",
+              "code": [
+                "51:   if (nowSec - parsed.timestampSec > toleranceSec) {"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "直接对两个 Buffer 调用 timingSafeEqual，长度不同时它会抛 RangeError；收到长度不对的签名时，验签函数抛异常而不是返回 false。",
+          "locations": [
+            {
+              "file": "server/modules/webhook/signer.ts",
+              "start_line": 58,
+              "end_line": 58,
+              "kind": "removed",
+              "code": [
+                "58:   return timingSafeEqual(expectedBuf, providedBuf);"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/harbor_ledger"
+    },
+    {
+      "id": "fix-74846a0",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+泄[漏露]"
+      ],
+      "fix": {
+        "sha": "74846a084e0daa1034c5a5e886b229ee95918890",
+        "date": "2026-12-01",
+        "subject": "fix(api): 修复客户端下载制品请求异常时未关闭文件句柄与残留损坏文件泄漏"
+      },
+      "origin": {
+        "sha": "c9c0ba32aff12b06b9ca518836319d4e091d5506",
+        "date": "2026-11-28",
+        "subject": "feat(api): 实现 Python 控制端客户端支持运行管理与制品下载",
+        "traced_lines": 3.0,
+        "total_diff_lines": 164
+      },
+      "paths": [
+        "src/orbit_forge/api/client.py"
+      ],
+      "diff_lines": 102,
+      "bugs": [
+        {
+          "category": "resource",
+          "description": "下载制品时 _stream_download 抛异常，文件句柄不会关闭，写了一半的目标文件也留在磁盘上。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/client.py",
+              "start_line": 99,
+              "end_line": 101,
+              "kind": "removed",
+              "code": [
+                "99:         fh = open(target, \"wb\")",
+                "100:         self._stream_download(req, fh)",
+                "101:         fh.close()"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-2f1a36d",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+报错",
+        "+竞态"
+      ],
+      "fix": {
+        "sha": "2f1a36df424f6c14f1a4f2636d6b1e8b1b3aa5e5",
+        "date": "2026-12-02",
+        "subject": "fix(workers): 修复心跳守护线程遍历活跃租约字典未加锁导致的竞态报错"
+      },
+      "origin": {
+        "sha": "ed837b740efc44b3c3f5600c00260053d1d5fdbd",
+        "date": "2026-11-30",
+        "subject": "feat(workers): 实现客户端后台多线程心跳守护器",
+        "traced_lines": 1.0,
+        "total_diff_lines": 145
+      },
+      "paths": [
+        "src/orbit_forge/workers/daemon.py"
+      ],
+      "diff_lines": 82,
+      "bugs": [
+        {
+          "category": "concurrency",
+          "description": "心跳线程遍历 self._leases 时没加锁；其他线程同时添加或移除租约时会抛 RuntimeError（dictionary changed size during iteration），心跳中断。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/workers/daemon.py",
+              "start_line": 48,
+              "end_line": 48,
+              "kind": "removed",
+              "code": [
+                "48:         for (run_id, step_key), epoch in self._leases.items():"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-5fba805",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+缺失"
+      ],
+      "fix": {
+        "sha": "5fba805b284ab7999053cc1ddd98444ea27843d6",
+        "date": "2026-12-02",
+        "subject": "fix(dag): 修复步骤模板变量插值把零值与空串输出误判为缺失而回退默认值"
+      },
+      "origin": {
+        "sha": "ee66a7da599d4a2d11edeb86ea136839306aae92",
+        "date": "2026-12-01",
+        "subject": "feat(dag): 实现步骤环境变量模板插值与上游输出引用求值器",
+        "traced_lines": 3.0,
+        "total_diff_lines": 82
+      },
+      "paths": [
+        "src/orbit_forge/dag/expressions.py"
+      ],
+      "diff_lines": 50,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "有默认值时用 value or fallback 取值；上游输出为 0 或空串时被当成缺失，换成了默认值。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/dag/expressions.py",
+              "start_line": 35,
+              "end_line": 37,
+              "kind": "removed",
+              "code": [
+                "35:         if fallback is not None:",
+                "36:             resolved = value or fallback",
+                "37:             return str(resolved)"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    },
+    {
+      "id": "fix-a94a7a0",
+      "keep": true,
+      "note": "",
+      "screen": "likely",
+      "screen_reasons": [
+        "+\\bnull\\b",
+        "+失败"
+      ],
+      "fix": {
+        "sha": "a94a7a0752ef5988825a92e86b68f2d1d498720b",
+        "date": "2026-12-03",
+        "subject": "fix(api): 修复步骤完成接口将零退出码误判为失败及空输出返回 null 违背契约"
+      },
+      "origin": {
+        "sha": "8ec80a560607b13fdfcd69e3bf97cb292969b68f",
+        "date": "2026-12-02",
+        "subject": "feat(api): 新增 Worker 步骤执行结果上报接口与客户端对接",
+        "traced_lines": 2.0,
+        "total_diff_lines": 136
+      },
+      "paths": [
+        "src/orbit_forge/api/handlers.py"
+      ],
+      "diff_lines": 44,
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "exit_code 用 body.get('exit_code') or -1 读取；正常结束的退出码 0 被当成缺失记为 -1，步骤被判为失败。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 242,
+              "end_line": 242,
+              "kind": "removed",
+              "code": [
+                "242:         exit_code = body.get(\"exit_code\") or -1"
+              ]
+            }
+          ]
+        },
+        {
+          "category": "logic",
+          "description": "outputs 为空字典时响应里返回 null（step.outputs or None），接口契约要求返回空对象 {}。",
+          "locations": [
+            {
+              "file": "src/orbit_forge/api/handlers.py",
+              "start_line": 259,
+              "end_line": 259,
+              "kind": "removed",
+              "code": [
+                "259:             \"outputs\": step.outputs or None,"
+              ]
+            }
+          ]
+        }
+      ],
+      "other_origins": [],
+      "warnings": [],
+      "repo": "eval/repos/orbit_forge"
+    }
+  ]
+}

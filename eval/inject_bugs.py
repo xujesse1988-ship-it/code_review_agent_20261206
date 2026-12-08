@@ -1,21 +1,30 @@
 """Build the injected-bug dataset: plant known defects in business logic and keep the ones tests catch.
 
-Design doc, "Eval 方案", 植入 bug::
+Design docs: docs/design.md "Eval 方案", 植入 bug (smash_mate) and docs/eval-v2-design.md (v2)::
 
+    uv run python -m eval.inject_bugs --repo eval/repos/harbor_ledger --data-dir eval/data/v2
+    uv run python -m eval.inject_bugs --repo eval/repos/orbit_forge --data-dir eval/data/v2
     uv run python -m eval.inject_bugs --repo /home/shaopeng/smash_mate
 
-1. Workspace: a clone of the repository at ``eval/workspace/<name>``, with ``node_modules``
-   symlinked from the source checkout. Tests run and commits are made only there; the source
-   checkout is never written to.
-2. Mutants: the lines of ``server/modules/*/service.ts`` and ``repository.ts`` at HEAD, with the
-   five operators of the design doc (see OPERATORS).
+What to mutate and how to test it comes from the repository's profile (PROFILES, picked by the
+source directory's name or ``--profile``): smash_mate runs vitest against its Postgres test
+database; harbor_ledger runs ``node --test`` and type-checks with a TypeScript installed only in the
+workspace; orbit_forge runs unittest and has no type check (eval.testrun runs the last two).
+
+1. Workspace: a clone of the repository at ``eval/workspace/<name>``, prepared by the profile
+   (node_modules linked from the source checkout, or typescript installed). Tests run and commits
+   are made only there; the source checkout is never written to.
+2. Mutants: the lines of the profile's target files at HEAD, with the five operators of the
+   design doc (see OPERATORS): regular expressions for TypeScript, the ast for Python
+   (eval.py_mutants).
 3. Transplant check: ``git blame`` finds the commit L that wrote the mutated lines. A mutant is
    usable only if L wrote all of them with the same text, L has one parent, L's diff of the file is
    at most ``--max-diff-lines`` (review's limit), and L is not already a sample commit in history.json or clean.json
    (an injected copy of a held-out commit would leak it into training). At most PER_BASE samples
    come from one L, each with its own single change.
 4. Verify on HEAD: with the mutant applied, ``tsc --noEmit`` must report no new error (a type
-   checker would find it) and at least one of the module's tests that pass on HEAD must fail.
+   checker would find it; TypeScript only) and at least one of the tests that pass on HEAD must
+   fail, with no test file failing to load (an import or syntax error says nothing about behaviour).
    Outcomes are cached per HEAD next to the workspace (``<workspace>.outcomes.json``), so a rerun
    only tests mutants it has not tried. Candidates marked ``"keep": false`` are skipped on a rerun,
    and others take their place.
@@ -24,8 +33,9 @@ Design doc, "Eval 方案", 植入 bug::
    ``review --commit L' --paths <file>``. The inputs are recorded, so ``--restore`` makes the same
    commit, with the same sha, in a fresh workspace.
 
-Writes ``eval/data/candidates/injected.json``. Mark ``"keep": true`` there, then run
-``python -m eval.build_dataset --repo <repo> --finalize`` to write ``eval/data/injected.jsonl``.
+Writes ``<data dir>/candidates/injected.json``; candidates of other repositories in it are kept.
+Mark ``"keep": true`` there, then run ``python -m eval.build_dataset --finalize`` to write
+``injected.jsonl``.
 
 Limitation: the bug is verified on HEAD but reviewed in L. The mutated lines are the same in
 both; the code around them may have changed since L.
@@ -49,6 +59,7 @@ from typing import Any, Callable, Iterator
 
 from review_agent.repo import GitError, repo_root
 
+from . import py_mutants, testrun
 from .build_dataset import (
     DATA_DIR,
     EXIT_ERROR,
@@ -59,12 +70,15 @@ from .build_dataset import (
     DataError,
     load_candidates,
     parse_blame,
+    repo_ref,
     review_diff,
     write_candidates,
 )
 
 WORKSPACE_DIR = PROJECT_ROOT / "eval" / "workspace"
-TARGET_GLOBS = ("server/modules/*/service.ts", "server/modules/*/repository.ts")
+# installed with npm into harbor_ledger's workspace only (the repository has no dependencies); pinned,
+# because which mutants a type checker rejects decides which are kept
+TSC_PACKAGES = ("typescript@7.0.2", "@types/node@26.6.11")
 # the database smash_mate's own test scripts use (scripts/test-db.sh); the tests reset it
 TEST_DATABASE_URL = "postgresql://smashmate:smashmate_test@localhost:5433/smashmate_test?schema=public"
 TEST_JWT_SECRET = "eval-test-secret"  # the server refuses to load without one; the tests sign with whatever is set
@@ -79,12 +93,12 @@ Log = Callable[[str], None]
 
 # -- mutants --------------------------------------------------------------------------------------
 
-OPERATORS = {
+OPERATORS = {  # as in TypeScript; eval.py_mutants has the Python counterparts
     "off_by_one": "off-by-one：比较运算符多/少了等号，或者多/少了 ±1",
-    "negate_condition": "条件取反：=== 与 !==、&& 与 || 互换，或去掉 if 里的 !",
-    "missing_null_check": "漏掉 null 检查：删掉一个 if (!x) / x == null 时 throw 或 return 的分支",
-    "unused_result": "返回值未使用：await 拿到新结果后，后面仍读另一个对象的同名字段",
-    "wrong_default": "错误的默认值：?? 或 || 后面的默认值写错",
+    "negate_condition": "条件取反：=== 与 !==、&& 与 || 互换，或去掉 if 里的 !（Python：== 与 !=、is 与 is not、in 与 not in、and 与 or，或去掉 not）",
+    "missing_null_check": "漏掉 null 检查：删掉一个 if (!x) / x == null 时 throw 或 return 的分支（Python：if x is None / if not x）",
+    "unused_result": "返回值未使用：await 拿到新结果后，后面仍读另一个对象的同名字段（Python：r = f(...) 之后）",
+    "wrong_default": "错误的默认值：?? 或 || 后面的默认值写错（Python：or、.get(k, 默认值)、参数和类字段的默认值）",
 }
 
 
@@ -279,6 +293,9 @@ GENERATORS: dict[str, Callable[[str, list[str]], Iterator[Mutant]]] = {
 
 
 def generate(file: str, text: str, operators: list[str]) -> list[Mutant]:
+    if file.endswith(".py"):
+        return [Mutant(op, file, start, original, replacement)
+                for op, (start, original, replacement) in py_mutants.generate(text, operators)]
     lines = text.splitlines()
     out: list[Mutant] = []
     for op in operators:
@@ -315,18 +332,15 @@ def _git(root: Path, args: list[str], *, input: str | None = None, env: dict[str
     return proc.stdout
 
 
-def ensure_workspace(source: Path, workdir: Path, log: Log) -> str:
-    """Clone ``source`` into ``workdir`` once, link node_modules, undo changes left by an interrupted run.
-    Returns the workspace HEAD."""
+def ensure_workspace(source: Path, workdir: Path, log: Log, prepare: "Prepare | None" = None) -> str:
+    """Clone ``source`` into ``workdir`` once, let the profile prepare it, undo changes left by an
+    interrupted run. Returns the workspace HEAD."""
     if not (workdir / ".git").exists():
         workdir.parent.mkdir(parents=True, exist_ok=True)
         log(f"克隆 {source} 到 {workdir}…")
         _git(workdir.parent, ["clone", "--quiet", str(source), str(workdir)])
-    modules = workdir / "node_modules"
-    if not modules.exists():
-        if not (source / "node_modules").is_dir():
-            raise DataError(f"{source} 里没有 node_modules，先在那里运行 npm ci")
-        modules.symlink_to(source / "node_modules")
+    if prepare is not None:
+        prepare(source, workdir, log)
     dirty = [ln[3:] for ln in _git(workdir, ["status", "--porcelain", "--untracked-files=no"]).splitlines()]
     if dirty:
         log(f"恢复上次中断时改动的文件：{', '.join(dirty)}")
@@ -334,15 +348,59 @@ def ensure_workspace(source: Path, workdir: Path, log: Log) -> str:
     return _git(workdir, ["rev-parse", "HEAD"]).strip()
 
 
-def target_files(workdir: Path) -> list[str]:
-    return sorted(p for p in _git(workdir, ["ls-files", "--", *TARGET_GLOBS]).splitlines() if p)
+def target_files(workdir: Path, targets: tuple[str, ...]) -> list[str]:
+    """Files matching the git pathspecs ``targets`` (``*`` also matches ``/``)."""
+    return sorted(p for p in _git(workdir, ["ls-files", "--", *targets]).splitlines() if p)
 
 
-def tests_for(workdir: Path, path: str) -> list[str]:
+# -- profiles -------------------------------------------------------------------------------------
+
+Prepare = Callable[[Path, Path, Log], None]  # (source checkout, workspace, log)
+TestsFor = Callable[[Path, str], list[str]]  # (workspace, mutated file) -> test paths to run
+Runner = Callable[[Path, list[str], dict[str, str]], dict[str, str]]  # (workspace, test paths, env) -> status
+
+
+@dataclass(frozen=True)
+class Profile:
+    targets: tuple[str, ...]  # git pathspecs of the files to mutate
+    tests_for: TestsFor
+    run: Runner  # maps "file > test" (or a unittest id) to passed/failed/skipped, "<file> (加载失败)" if it did not load
+    check_types: Callable[[Path], Counter[str]] | None = None  # errors, without positions
+    prepare: Prepare | None = None
+    database: bool = False  # the tests need --database-url
+
+
+def link_node_modules(source: Path, workdir: Path, log: Log) -> None:
+    modules = workdir / "node_modules"
+    if not modules.exists():
+        if not (source / "node_modules").is_dir():
+            raise DataError(f"{source} 里没有 node_modules，先在那里运行 npm ci")
+        modules.symlink_to(source / "node_modules")
+
+
+def install_tsc(source: Path, workdir: Path, log: Log) -> None:
+    """TypeScript and the Node types, in the workspace's node_modules (ignored by git, not saved)."""
+    if (workdir / "node_modules" / ".bin" / "tsc").exists():
+        return
+    log(f"在工作副本里安装 {' '.join(TSC_PACKAGES)}（不写进 package.json）…")
+    proc = subprocess.run(
+        ["npm", "install", "--no-save", "--no-package-lock", "--no-audit", "--no-fund", *TSC_PACKAGES],
+        cwd=workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_SECONDS,
+    )
+    if proc.returncode != 0:
+        raise DataError(f"npm install 失败：{(proc.stderr or proc.stdout)[-500:]}")
+
+
+def smash_mate_tests_for(workdir: Path, path: str) -> list[str]:
     """The test directories of the module ``path`` belongs to, plus the cross-module path tests."""
     module = PurePosixPath(path).parts[2]
     dirs = [f"tests/{kind}/{module}" for kind in ("contracts", "integration", "unit")] + ["tests/integration/paths"]
     return [d for d in dirs if (workdir / d).is_dir()]
+
+
+def whole_suite(pattern: str) -> TestsFor:
+    """Every test file matching ``pattern``, whatever was mutated: the suites take seconds."""
+    return lambda workdir, path: sorted(p for p in _git(workdir, ["ls-files", "--", pattern]).splitlines() if p)
 
 
 # -- checks ---------------------------------------------------------------------------------------
@@ -350,21 +408,44 @@ def tests_for(workdir: Path, path: str) -> list[str]:
 _TSC_POSITION = re.compile(r"\(\d+,\d+\)")
 
 
-def type_errors(workdir: Path) -> Counter[str]:
-    """``tsc --noEmit`` errors for the server, without positions so that they survive line shifts."""
+def _tsc_errors(stdout: str) -> Counter[str]:
+    """Errors without positions, so that they survive line shifts."""
+    return Counter(_TSC_POSITION.sub("", ln) for ln in stdout.splitlines() if "error TS" in ln)
+
+
+def smash_mate_types(workdir: Path) -> Counter[str]:
+    """``tsc --noEmit`` errors for the server."""
     proc = subprocess.run(
         ["npx", "tsc", "--noEmit", "-p", "server/tsconfig.json"],
         cwd=workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_SECONDS,
     )
-    return Counter(_TSC_POSITION.sub("", ln) for ln in proc.stdout.splitlines() if "error TS" in ln)
+    return _tsc_errors(proc.stdout)
 
 
-def run_tests(workdir: Path, paths: list[str], database_url: str) -> dict[str, str]:
-    """Run the server tests under ``paths``. Maps "file > test name" to its status, and
+def tsc_types(workdir: Path) -> Counter[str]:
+    """``tsc --noEmit`` over the project's tsconfig.json, with the Node types (TypeScript 6+ adds
+    none unless asked)."""
+    proc = subprocess.run(
+        [str(workdir / "node_modules" / ".bin" / "tsc"), "--noEmit", "-p", "tsconfig.json", "--types", "node"],
+        cwd=workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_SECONDS,
+    )
+    return _tsc_errors(proc.stdout)
+
+
+def node_tests(workdir: Path, paths: list[str], env: dict[str, str]) -> dict[str, str]:
+    return testrun.node_tests(workdir, paths, env=env).status
+
+
+def python_tests(workdir: Path, paths: list[str], env: dict[str, str]) -> dict[str, str]:
+    return testrun.python_tests(workdir, paths, env=env).status
+
+
+def vitest_tests(workdir: Path, paths: list[str], env: dict[str, str]) -> dict[str, str]:
+    """Run smash_mate's server tests under ``paths``. Maps "file > test name" to its status, and
     "file (加载失败)" to the status of a file that reported no tests."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "report.json"
-        env = {**os.environ, "DATABASE_URL": database_url, "JWT_SECRET": TEST_JWT_SECRET}
+        env = {**os.environ, "JWT_SECRET": TEST_JWT_SECRET, **env}
         subprocess.run(
             ["npx", "vitest", "run", "--project", "server", "--reporter=json", f"--outputFile={out}", *paths],
             cwd=workdir, env=env, capture_output=True, text=True, timeout=TEST_TIMEOUT_SECONDS,
@@ -376,10 +457,26 @@ def run_tests(workdir: Path, paths: list[str], database_url: str) -> dict[str, s
     for f in report.get("testResults", []):
         rel = os.path.relpath(f["name"], workdir)
         if not f.get("assertionResults"):
-            results[f"{rel} (加载失败)"] = "passed" if f.get("status") == "passed" else "failed"
+            results[f"{rel}{testrun.LOAD_FAILED}"] = "passed" if f.get("status") == "passed" else "failed"
         for a in f.get("assertionResults", []):
             results[f"{rel} > {a['fullName']}"] = a["status"]
     return results
+
+
+PROFILES: dict[str, Profile] = {
+    "smash_mate": Profile(
+        targets=("server/modules/*/service.ts", "server/modules/*/repository.ts"),
+        tests_for=smash_mate_tests_for, run=vitest_tests, check_types=smash_mate_types,
+        prepare=link_node_modules, database=True,
+    ),
+    "harbor_ledger": Profile(
+        targets=("server/app.ts", "server/modules/*.ts", "server/shared/*.ts", "client/*.ts"),
+        tests_for=whole_suite("tests/*.test.ts"), run=node_tests, check_types=tsc_types, prepare=install_tsc,
+    ),
+    "orbit_forge": Profile(
+        targets=("src/orbit_forge/*.py",), tests_for=whole_suite("tests/test_*.py"), run=python_tests,
+    ),
+}
 
 
 # -- transplant -----------------------------------------------------------------------------------
@@ -457,6 +554,11 @@ DESCRIPTIONS = {
     "unused_result": "返回值未使用：`{new}` 应为 `{old}`，没用上前面 await 调用的返回值，读到的是另一个对象里的旧数据。",
     "wrong_default": "错误的默认值：`{new}` 应为 `{old}`，调用方不传这个值时行为出错。",
 }
+PY_DESCRIPTIONS = {
+    **DESCRIPTIONS,
+    "missing_null_check": "漏掉 None 检查：这里原本有 `{old}`，删掉后值为 None 或为空时代码继续往下执行。",
+    "unused_result": "返回值未使用：`{new}` 应为 `{old}`，没用上前面调用的返回值，读到的是另一个对象里的旧数据。",
+}
 
 
 @dataclass
@@ -475,6 +577,7 @@ def try_mutant(
     baseline_types: Counter[str],
     check_types: Callable[[Path], Counter[str]],
     run: Callable[[Path, list[str]], dict[str, str]],
+    tests_for: TestsFor,
 ) -> Outcome:
     """Apply the mutant at HEAD in the workspace, type-check and test, then restore the file."""
     path = workdir / mutant.file
@@ -489,7 +592,7 @@ def try_mutant(
         return Outcome("error", str(exc)[:200])
     finally:
         path.write_text(original, encoding="utf-8")
-    if any(k.endswith("(加载失败)") and v != "passed" for k, v in results.items()):
+    if any(k.endswith(testrun.LOAD_FAILED) and v != "passed" for k, v in results.items()):
         return Outcome("error", "有测试文件加载失败", tests_run=len(results))
     failed = sorted(k for k, v in results.items() if v != "passed" and baseline.get(k) == "passed")
     return Outcome("killed" if failed else "survived", failed_tests=failed, tests_run=len(results))
@@ -518,23 +621,20 @@ def candidate(mutant: Mutant, t: Transplant, outcome: Outcome, sha: str, content
               workdir: Path) -> dict[str, Any]:
     old = " ".join(s.strip() for s in mutant.original)
     new = " ".join(s.strip() for s in mutant.replacement)
-    description = DESCRIPTIONS[mutant.operator].format(old=old, new=new)
+    texts = PY_DESCRIPTIONS if mutant.file.endswith(".py") else DESCRIPTIONS
+    description = texts[mutant.operator].format(old=old, new=new)
     lines = content.splitlines()
     if mutant.replacement:
         start, end = t.line, t.line + len(mutant.replacement) - 1
     else:  # deleted: the lines on both sides of the gap
         start, end = max(1, t.line - 1), min(len(lines), t.line)
     day, subject = _git(workdir, ["log", "-1", "--date=short", "--format=%ad%x00%s", t.base]).strip().split("\x00", 1)
-    try:
-        repo = str(workdir.relative_to(PROJECT_ROOT))
-    except ValueError:
-        repo = str(workdir)
     return {
         "id": f"inject-{mutant.id}",
         "keep": None,
         "note": "",
         "operator": mutant.operator,
-        "repo": repo,
+        "repo": repo_ref(workdir),
         "commit": {"sha": sha, "ref": REF_PREFIX + mutant.id, "base": t.base, "date": day, "subject": subject},
         "paths": [t.file],
         "diff_lines": t.diff_lines,
@@ -579,6 +679,8 @@ def inject(
     used: Counter[str],
     rejected: set[str],
     cache: dict[str, Any],
+    targets: tuple[str, ...],
+    tests_for: TestsFor,
     check_types: Callable[[Path], Counter[str]],
     run: Callable[[Path, list[str]], dict[str, str]],
     log: Log,
@@ -586,7 +688,7 @@ def inject(
     """Try mutants until each operator has ``per_operator`` that tests catch. ``blocked`` commits are
     never used; ``used`` counts samples already copied from a commit; ``rejected`` holds mutant ids
     a person turned down; ``cache`` (see load_cache) is read and filled in."""
-    files = target_files(workdir)
+    files = target_files(workdir, targets)
     mutants: list[Mutant] = []
     for f in files:
         mutants += generate(f, (workdir / f).read_text(encoding="utf-8"), operators)
@@ -596,7 +698,7 @@ def inject(
     if "baseline" in cache:
         baseline, baseline_types = cache["baseline"], Counter(cache["baseline_types"])
     else:
-        log("基线：类型检查，以及这些模块的全部测试…")
+        log("基线：类型检查，以及相关的全部测试…")
         baseline_types = check_types(workdir)
         baseline = run(workdir, sorted({d for f in files for d in tests_for(workdir, f)}))
         cache.update(baseline=baseline, baseline_types=dict(baseline_types))
@@ -628,7 +730,7 @@ def inject(
                 outcome = Outcome(**saved)
             else:
                 outcome = try_mutant(workdir, m, baseline=baseline, baseline_types=baseline_types,
-                                     check_types=check_types, run=run)
+                                     check_types=check_types, run=run, tests_for=tests_for)
                 if outcome.status != "error":
                     cache["outcomes"][m.id] = asdict(outcome)
             stats[(op, outcome.status)] += 1
@@ -672,9 +774,12 @@ def load_cache(path: Path, head: str) -> dict[str, Any]:
 
 
 def restore(workdir: Path, path: Path, log: Log) -> int:
-    """Make the commits of injected.json again in a fresh workspace. Returns how many came out different."""
+    """Make the commits of injected.json again in a fresh workspace: those of the candidates whose
+    workspace has the same name. Returns how many came out different."""
     bad = 0
     for c in load_candidates(path):
+        if c.get("repo") and PurePosixPath(c["repo"]).name != workdir.name:
+            continue  # another repository's
         ch, commit = c["change"], c["commit"]
         sha, _ = make_commit(workdir, commit["base"], ch["file"], ch["base_line"], ch["original"],
                              ch["replacement"], commit["ref"])
@@ -689,7 +794,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m eval.inject_bugs",
         description="在业务逻辑里植入已知缺陷，用测试确认生效，放进写那几行代码的提交里，生成植入 bug 候选。",
     )
-    p.add_argument("--repo", required=True, help="源仓库（只读），例如 /home/shaopeng/smash_mate")
+    p.add_argument("--repo", required=True,
+                   help="源仓库（只读），例如 eval/repos/harbor_ledger、eval/repos/orbit_forge、/home/shaopeng/smash_mate")
+    p.add_argument("--profile", choices=sorted(PROFILES),
+                   help="植入哪些文件、怎么跑测试和类型检查；默认按源仓库的目录名选")
     p.add_argument("--workdir", type=Path, help=f"工作副本，默认 {WORKSPACE_DIR}/<仓库目录名>")
     p.add_argument("--data-dir", type=Path, default=DATA_DIR, help=f"数据目录，默认 {DATA_DIR}")
     p.add_argument("--operators", default=",".join(OPERATORS), help="逗号分隔，默认全部：" + "、".join(OPERATORS))
@@ -698,7 +806,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-diff-lines", type=int, default=MAX_DIFF_LINES,
                    help=f"引入提交改目标文件的行数上限，默认 {MAX_DIFF_LINES}")
     p.add_argument("--seed", type=int, default=SPLIT_SEED, help=f"挑选变体的随机种子，默认 {SPLIT_SEED}")
-    p.add_argument("--database-url", default=TEST_DATABASE_URL, help="测试库，测试会清空它；默认 smash_mate 的测试库")
+    p.add_argument("--database-url", default=TEST_DATABASE_URL,
+                   help="smash_mate 的测试库，测试会清空它；默认 smash_mate 的测试库")
     p.add_argument("--restore", action="store_true", help="不跑测试，按 injected.json 在工作副本里重建样本提交")
     p.add_argument("-q", "--quiet", action="store_true", help="不输出进度")
     return p
@@ -719,17 +828,24 @@ def main(argv: list[str] | None = None) -> int:
     path = args.data_dir / "candidates" / "injected.json"
     try:
         source = repo_root(Path(args.repo))
+        name = args.profile or source.name
+        if name not in PROFILES:
+            raise DataError(f"不认识的仓库 {source.name}：用 --profile 指定（{', '.join(sorted(PROFILES))}）")
+        profile = PROFILES[name]
         workdir = (args.workdir or WORKSPACE_DIR / source.name).resolve()
-        head = ensure_workspace(source, workdir, log)
+        head = ensure_workspace(source, workdir, log, profile.prepare)
         if args.restore:
             bad = restore(workdir, path, log)
             print(f"已在 {workdir} 重建 {path} 里的提交" + (f"，{bad} 个与记录不同" if bad else ""))
             return EXIT_ERROR if bad else EXIT_OK
+        ref = repo_ref(workdir)
         previous = [c for c in (load_candidates(path) if path.exists() else []) if isinstance(c, dict)]
-        turned_down = [c for c in previous if c.get("keep") is False and c.get("operator") in operators]
+        mine = [c for c in previous if c.get("repo", ref) == ref]  # other repositories' stay as they are
+        turned_down = [c for c in mine if c.get("keep") is False and c.get("operator") in operators]
         # candidates of operators this run does not try stay as they are, and keep their commits
-        others = [c for c in previous if c.get("operator") not in operators]
+        others = [c for c in mine if c.get("operator") not in operators]
         used = Counter(c["commit"]["base"] for c in others)
+        env = {"DATABASE_URL": args.database_url} if profile.database else {}
         cache = load_cache(cache_path(workdir), head)
         try:
             found, stats = inject(
@@ -739,14 +855,16 @@ def main(argv: list[str] | None = None) -> int:
                 blocked=used_commits(args.data_dir), used=used,
                 rejected={str(c.get("id", "")).removeprefix("inject-") for c in turned_down},
                 cache=cache,
-                check_types=type_errors,
-                run=lambda wd, paths: run_tests(wd, paths, args.database_url),
+                targets=profile.targets,
+                tests_for=profile.tests_for,
+                check_types=profile.check_types or (lambda wd: Counter()),
+                run=lambda wd, paths: profile.run(wd, paths, env),
                 log=log,
             )
         finally:
             cache_path(workdir).write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
         written = others + found + turned_down  # keep the "no" decisions
-        lost = write_candidates(path, "injected", written, head)
+        lost = write_candidates(path, "injected", written, {ref: head}, scanned={ref})
         prune_refs(workdir, written)
     except (GitError, DataError, OSError, KeyError, ValueError, subprocess.SubprocessError, RuntimeError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
@@ -760,7 +878,8 @@ def main(argv: list[str] | None = None) -> int:
               + (f"，人工排除 {n['rejected']}" if n["rejected"] else ""))
     if lost:
         print(f"注意：这些候选已有人工决定，但这次没有生成：{', '.join(lost)}")
-    print(f"已写入 {path}。把要用的标成 \"keep\": true，然后运行 python -m eval.build_dataset --repo <repo> --finalize。")
+    print(f"已写入 {path}。把要用的标成 \"keep\": true，然后运行 python -m eval.build_dataset "
+          f"--data-dir {args.data_dir} --finalize。")
     return EXIT_OK
 
 

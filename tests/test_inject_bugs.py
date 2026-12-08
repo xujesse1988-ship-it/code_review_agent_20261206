@@ -193,9 +193,17 @@ def no_type_errors(workdir: Path) -> Counter[str]:
     return Counter()
 
 
+def shop_profile(run, types=no_type_errors) -> ib.Profile:
+    """smash_mate's targets and test layout, with fake tests and type checks."""
+    sm = ib.PROFILES["smash_mate"]
+    return ib.Profile(targets=sm.targets, tests_for=sm.tests_for, run=lambda wd, paths, env: run(wd, paths),
+                      check_types=types)
+
+
 def run_inject(workdir: Path, head: str, **kw) -> tuple[list[dict], Counter]:
     args = dict(operators=list(ib.OPERATORS), per_operator=2, max_attempts=10, max_diff_lines=800, seed=1,
                 blocked=set(), used=Counter(), rejected=set(), cache={"head": head, "outcomes": {}},
+                targets=ib.PROFILES["smash_mate"].targets, tests_for=ib.smash_mate_tests_for,
                 check_types=no_type_errors, log=lambda _: None)
     args.update(kw)
     return ib.inject(workdir, head, **args)
@@ -240,8 +248,7 @@ def test_main_writes_candidates_finalize_uses_them_and_restore_rebuilds(shop, tm
     data = tmp_path / "data"
     for kind in ("history", "clean"):
         bd.write_candidates(data / "candidates" / f"{kind}.json", kind, [], shas["limit"])
-    monkeypatch.setattr(ib, "type_errors", no_type_errors)
-    monkeypatch.setattr(ib, "run_tests", lambda wd, paths, url: fake_tests({"size": "pageSize ?? 20"})(wd, paths))
+    monkeypatch.setitem(ib.PROFILES, "shop", shop_profile(fake_tests({"size": "pageSize ?? 20"})))
     workdir = tmp_path / "ws" / "shop"
     argv = ["--repo", str(root), "--workdir", str(workdir), "--data-dir", str(data), "-q"]
     assert ib.main([*argv, "--operators", "wrong_default"]) == bd.EXIT_OK
@@ -296,12 +303,11 @@ def test_a_rerun_uses_cached_outcomes_and_replaces_rejected_candidates(shop, tmp
     data = tmp_path / "data"
     calls = []
 
-    def run(wd: Path, paths: list[str], url: str) -> dict[str, str]:
+    def run(wd: Path, paths: list[str]) -> dict[str, str]:
         calls.append(paths)
         return fake_tests({"page": "query.page ?? 1", "size": "pageSize ?? 20"})(wd, paths)
 
-    monkeypatch.setattr(ib, "type_errors", no_type_errors)
-    monkeypatch.setattr(ib, "run_tests", run)
+    monkeypatch.setitem(ib.PROFILES, "shop", shop_profile(run))
     monkeypatch.setattr(ib, "PER_BASE", 1)
     argv = ["--repo", str(root), "--workdir", str(tmp_path / "ws" / "shop"), "--data-dir", str(data), "-q",
             "--operators", "wrong_default"]
@@ -333,10 +339,125 @@ def test_a_rerun_uses_cached_outcomes_and_replaces_rejected_candidates(shop, tmp
 def test_a_run_with_some_operators_keeps_the_candidates_of_the_others(shop, tmp_path, monkeypatch):
     root, _ = shop
     data = tmp_path / "data"
-    monkeypatch.setattr(ib, "type_errors", no_type_errors)
-    monkeypatch.setattr(ib, "run_tests", lambda wd, paths, url: fake_tests({"limit": "pageSize >= 100"})(wd, paths))
+    monkeypatch.setitem(ib.PROFILES, "shop", shop_profile(fake_tests({"limit": "pageSize >= 100"})))
     argv = ["--repo", str(root), "--workdir", str(tmp_path / "ws" / "shop"), "--data-dir", str(data), "-q"]
     assert ib.main([*argv, "--operators", "off_by_one"]) == bd.EXIT_OK
     assert ib.main([*argv, "--operators", "wrong_default"]) == bd.EXIT_OK
     kept = json.loads((data / "candidates" / "injected.json").read_text())["candidates"]
     assert [c["operator"] for c in kept] == ["off_by_one"]
+
+
+# -- profiles and several repositories ------------------------------------------------------------
+
+
+def test_a_repository_without_a_profile_is_refused(shop, tmp_path, capsys):
+    root, _ = shop
+    argv = ["--repo", str(root), "--workdir", str(tmp_path / "ws" / "shop"), "--data-dir", str(tmp_path / "d"), "-q"]
+    assert ib.main(argv) == bd.EXIT_ERROR
+    assert "--profile" in capsys.readouterr().err
+
+
+def test_target_patterns_cross_directories(tmp_path):
+    root = tmp_path / "r"
+    for path in ("server/app.ts", "server/modules/wallet/holds.ts", "server/db/schema.ts", "client/stores/a.ts",
+                 "tests/wallet.test.ts"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("export {};\n")
+    git(root, "init", "-q", "-b", "main")
+    commit(root, "init")
+    harbor = ib.PROFILES["harbor_ledger"]
+    assert ib.target_files(root, harbor.targets) == ["client/stores/a.ts", "server/app.ts",
+                                                     "server/modules/wallet/holds.ts"]
+    assert harbor.tests_for(root, "server/app.ts") == ["tests/wallet.test.ts"]
+
+
+def test_repositories_share_injected_json(shop, tmp_path, monkeypatch):
+    root, _ = shop
+    mall = tmp_path / "mall"
+    (mall / "server" / "modules" / "mall").mkdir(parents=True)
+    git(mall, "init", "-q", "-b", "main")
+    (mall / "README.md").write_text("# mall\n")
+    commit(mall, "chore: init")
+    (mall / "server" / "modules" / "mall" / "service.ts").write_text(SERVICE_V1.replace("Shop", "Mall"))
+    commit(mall, "feat(mall): orders")
+
+    def run(wd: Path, paths: list[str]) -> dict[str, str]:
+        text = "".join(p.read_text() for p in wd.glob("server/modules/*/service.ts"))
+        return {"t > size": "passed" if "pageSize ?? 20" in text else "failed"}
+
+    monkeypatch.setitem(ib.PROFILES, "shop", shop_profile(run))
+    data = tmp_path / "data"
+    for name, src in (("shop", root), ("mall", mall)):
+        argv = ["--repo", str(src), "--workdir", str(tmp_path / "ws" / name), "--data-dir", str(data), "-q",
+                "--profile", "shop", "--operators", "wrong_default"]
+        assert ib.main(argv) == bd.EXIT_OK
+    path = data / "candidates" / "injected.json"
+    doc = json.loads(path.read_text())
+    by_repo = Counter(Path(c["repo"]).name for c in doc["candidates"])
+    assert by_repo == {"shop": 1, "mall": 1}
+    assert {Path(r).name for r in doc["repo_heads"]} == {"shop", "mall"}
+
+    # running one repository again leaves the other's candidates and decisions alone
+    for c in doc["candidates"]:
+        c["keep"] = Path(c["repo"]).name == "mall"
+    path.write_text(json.dumps(doc, ensure_ascii=False))
+    argv = ["--repo", str(root), "--workdir", str(tmp_path / "ws" / "shop"), "--data-dir", str(data), "-q",
+            "--profile", "shop", "--operators", "wrong_default"]
+    assert ib.main(argv) == bd.EXIT_OK
+    after = json.loads(path.read_text())["candidates"]
+    assert sorted(after, key=lambda c: c["id"]) == sorted(doc["candidates"], key=lambda c: c["id"])
+
+    # a fresh workspace gets back only its own repository's commits (mall's are not in shop)
+    fresh = tmp_path / "ws2" / "shop"
+    assert ib.main(["--repo", str(root), "--workdir", str(fresh), "--data-dir", str(data), "-q",
+                    "--profile", "shop", "--restore"]) == bd.EXIT_OK
+    shop_ref = next(c["commit"]["ref"] for c in doc["candidates"] if Path(c["repo"]).name == "shop")
+    assert git(fresh, "for-each-ref", "--format=%(refname)", ib.REF_PREFIX).split() == [shop_ref]
+
+
+RETRY = """def retry_allowed(attempt: int, max_retries: int = 3) -> bool:
+    if attempt is None:
+        raise ValueError("attempt")
+    return attempt <= max_retries
+"""
+
+RETRY_TEST = """import unittest
+
+from orbit_forge.retry import retry_allowed
+
+
+class RetryTests(unittest.TestCase):
+    def test_the_last_retry_is_allowed(self):
+        self.assertTrue(retry_allowed(3))
+
+    def test_no_retry_beyond_the_limit(self):
+        self.assertFalse(retry_allowed(4))
+"""
+
+
+def test_python_profile_runs_unittest_on_real_mutants(tmp_path):
+    root = tmp_path / "src_repos" / "orbit_forge"
+    (root / "src" / "orbit_forge").mkdir(parents=True)
+    (root / "tests").mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / "README.md").write_text("# orbit\n")
+    commit(root, "chore: init")
+    (root / "src" / "orbit_forge" / "__init__.py").write_text("")
+    (root / "src" / "orbit_forge" / "retry.py").write_text(RETRY)
+    (root / "tests" / "test_retry.py").write_text(RETRY_TEST)
+    feat = commit(root, "feat(runs): 重试上限")
+
+    data = tmp_path / "data"
+    workdir = tmp_path / "ws" / "orbit_forge"
+    argv = ["--repo", str(root), "--workdir", str(workdir), "--data-dir", str(data), "-q",
+            "--operators", "off_by_one,wrong_default,missing_null_check"]
+    assert ib.main(argv) == bd.EXIT_OK
+    cands = {c["operator"]: c for c in json.loads((data / "candidates" / "injected.json").read_text())["candidates"]}
+    # off_by_one and wrong_default break a test; the None guard is not tested, so it survives
+    assert set(cands) == {"off_by_one", "wrong_default"}
+    c = cands["off_by_one"]
+    assert c["commit"]["base"] == feat and c["paths"] == ["src/orbit_forge/retry.py"]
+    assert c["change"]["replacement"] == ["    return attempt < max_retries"]
+    assert c["verified"]["failed_examples"] == ["tests.test_retry.RetryTests.test_the_last_retry_is_allowed"]
+    assert c["verified"]["tests_run"] == 2
+    assert git(workdir, "status", "--porcelain") == ""  # no __pycache__ either
