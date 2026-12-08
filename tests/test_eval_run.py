@@ -183,12 +183,14 @@ def test_report_compares_with_previous_run(data: Path, repo: Path, tmp_path: Pat
     run(data, first, repo, Script())
     doc = json.loads(first.read_text())
     doc["started"] = "2000-01-01T00:00:00+00:00"
+    del doc["config"]["verifier_max_turns"]  # recorded since 12-07; older results ran with 15
     first.write_text(json.dumps(doc, ensure_ascii=False))
     capsys.readouterr()
 
     run(data, tmp_path / "results" / "r2.json", repo, Script(buggy_findings=(13,)))
     report = capsys.readouterr().out
     assert "与上次比较（" in report and "共同完成的样本 3 个" in report
+    assert "配置变化：verifier_max_turns 15 → 25" in report
     assert "history 召回 1/2  50% → 0/2   0%" in report
     assert "不再命中：history-aaa/fix1-1，injected-ccc/m1-1" in report
     assert "reviewer 轮数中位 2 → 2" in report

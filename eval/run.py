@@ -95,7 +95,8 @@ EST_COST_PER_SAMPLE = 0.2
 EST_COST_PER_CANDIDATE = 0.05
 STAGES = ("reported", "plausible", "refuted", "duplicate")
 # config keys that results written before the key existed had implicitly
-CONFIG_DEFAULTS = {"repeat": 1, "plausible_hidden": False}
+# what results written before a setting was recorded ran with
+CONFIG_DEFAULTS = {"repeat": 1, "plausible_hidden": False, "reviewer_max_turns": 30, "verifier_max_turns": 15}
 
 Log = Callable[[str], None]
 
@@ -743,7 +744,8 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
     setting = lambda d, k: d["config"].get(k, CONFIG_DEFAULTS.get(k))  # noqa: E731
     changed = [
         f"{k} {setting(prev, k)} → {setting(doc, k)}"
-        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden")
+        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden",
+                  "reviewer_max_turns", "verifier_max_turns")
         if setting(prev, k) != setting(doc, k)
     ]
     if changed:

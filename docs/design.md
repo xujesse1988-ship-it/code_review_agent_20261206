@@ -138,7 +138,7 @@ M1 使用 DeepSeek 的 `deepseek-v4-pro`，通过 OpenAI Python SDK 调用（`ba
 | 阶段 | 并发 | 思考强度 | 工具 | 轮数上限 | 结束方式 |
 | --- | --- | --- | --- | --- | --- |
 | Reviewer（M1 只有 logic） | 1 个 | `high` | 6 个只读工具 + `submit_findings` | 30 | 调用 `submit_findings` |
-| Verifier | 每条候选一个，并行 | `high` | 6 个只读工具 + `submit_verdict` | 15 | 调用 `submit_verdict` |
+| Verifier | 每条候选一个，并行 | `high` | 6 个只读工具 + `submit_verdict` | 25 | 调用 `submit_verdict` |
 | 去重合并（M2） | 仅在同一位置有多条时调用 | `low` | 无 | 1 | JSON 输出 |
 
 **关键参数**（依据 [DeepSeek API 文档](https://api-docs.deepseek.com/)，2026-12-06 查阅）
@@ -148,7 +148,7 @@ M1 使用 DeepSeek 的 `deepseek-v4-pro`，通过 OpenAI Python SDK 调用（`ba
 - **`reasoning_content` 必须回传**：带工具的请求中，模型返回的 `reasoning_content` 要原样保留在之后每次请求的历史里，漏掉会返回 400。做法是每轮把 assistant 消息整条追加到 `messages`，历史只追加、不修改。
 - **结构化输出**：DeepSeek 的 `response_format` 只支持 `json_object`，不支持按 JSON schema 约束。所以结果通过 `submit_findings` 和 `submit_verdict` 两个工具交回，工具开启 `strict: true`，由服务端按 schema 校验参数，客户端再用 Pydantic 校验一次。strict 要求每个对象的属性全部列入 `required`、设置 `additionalProperties: false`。DeepSeek 文档列出的类型里没有 `null`，所以所有字段都不可空，没有值时填空字符串。Schema 由 Pydantic 模型生成，再展开 `$ref`、去掉 `title` 和 `default`。
 - **tool_choice**：用默认值。模型结束时没有调用提交工具，就追加一条消息要求它提交，最多重试一次。
-- **max_tokens**：每次响应 16,000；轮数上限由自己的循环控制。
+- **max_tokens**：每次响应 16,000；轮数上限由自己的循环控制。verifier 原来是 15 轮，2026-12-08 提到 25 轮：在 train 集上，规则收紧后约 1/12 的候选在 15 轮内验证不完，按未验证进了报告，其中大约一半是误报。
 - **异常结束**：检查 `finish_reason`，遇到 `length` 等异常值时该路记为“未完成”，不中断整次 review。
 - **上下文缓存**：DeepSeek 自动缓存相同前缀，无需配置。保持 `tools` 列表和 system prompt 固定，diff 放在第一条 user 消息里，让同一角色的请求（尤其是多个 verifier）共享“工具 + system + diff”前缀。用 `usage.prompt_cache_hit_tokens` 和 `usage.prompt_cache_miss_tokens` 观察命中情况。
 - **并发**：用 `ThreadPoolExecutor` 并行跑 verifier。账号级并发上限为 Pro 500、Flash 2500，超出返回 429。

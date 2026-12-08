@@ -38,7 +38,7 @@ class ReviewConfig:
     effort: str = "high"
     max_tokens: int = 16_000
     reviewer_max_turns: int = 30
-    verifier_max_turns: int = 15
+    verifier_max_turns: int = 25  # 15 left ~1 in 12 candidates unverified, and those pass through to the report
     verify: bool = True
     show_nits: bool = False
     # plausible = the failure hinges on a fact the code cannot confirm; hidden unless asked for (precision first)
