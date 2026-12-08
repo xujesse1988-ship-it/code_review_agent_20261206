@@ -187,7 +187,7 @@ agent 读的是不可信的代码，所以它只能读、不能写，也不能�
 **运行方式**
 
 - 生成候选：`python -m eval.build_dataset --repo /home/shaopeng/smash_mate`，把候选修复提交和干净提交清单写到 `eval/data/candidates/`；`python -m eval.inject_bugs --repo /home/shaopeng/smash_mate` 在 smash_mate 的克隆里植入缺陷、跑测试确认，把生效的植入放进写那几行代码的提交的副本里，写到同一目录。人工把要用的标成 `keep: true` 后，`build_dataset` 加 `--finalize` 检查并写入 `eval/data/history.jsonl`、`clean.jsonl` 和 `injected.jsonl`，同时按固定种子划分 train/test。
-- 跑评测：`python -m eval.run --repo /home/shaopeng/smash_mate --split train`，结果写到 `eval/results/<时间戳>.json`，每次存档并和上一次同划分的结果对比；最终结论只看 `--split test`。`--limit 10` 取固定的 10 个样本，`--resume` 继续中断的运行，`--score` 在人工判定之后重新算分。评测时审查 agent 的 `git_show` 只能看被审查的提交及其祖先，看不到后来的修复，也看不到植入前的代码。
+- 跑评测：`python -m eval.run --repo /home/shaopeng/smash_mate --split train`，结果写到 `eval/results/<时间戳>.json`，每次存档并和上一次同划分的结果对比；最终结论只看 `--split test`。`--limit 10` 取固定的 10 个样本，`--repeat N` 让每个样本审查 N 次、按命中率比较（单次结果不稳定），`--resume` 继续中断的运行，`--score` 在人工判定之后重新算分。评测时审查 agent 的 `git_show` 只能看被审查的提交及其祖先，看不到后来的修复，也看不到植入前的代码。
 - 每次运行都会花真实的 API 费用，并把 smash_mate 的代码发送到 DeepSeek API。调 prompt 时先在 10 个样本的子集上跑，确定改动前再跑全量。
 
 ## 项目结构与里程碑
@@ -255,4 +255,4 @@ review --lens logic,security    # 只跑指定视角（M2）
 - [ ] 主要审查哪些语言？会影响 prompt 中的示例，以及哪些问题交给 linter。
 - [ ] diff 的行数阈值定为多少？
 - [ ] eval 样本从哪里取：自己的仓库，还是开源项目？
-- [ ] 召回和精度的目标值是多少？基线已跑出，建议值见 [eval-2026-12-07.md](eval-2026-12-07.md#建议的目标值待确认)，待确认。
+- [x] 召回和精度的目标值：精度 ≥ 90%；干净改动上，经人工判定后每个样本的误报 ≤ 0.3 条；history 在 test 集上的召回 ≥ 60%（2026-12-08 确定）。

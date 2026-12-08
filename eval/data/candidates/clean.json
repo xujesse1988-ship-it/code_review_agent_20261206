@@ -155,8 +155,8 @@
     },
     {
       "id": "clean-dd60428",
-      "keep": true,
-      "note": "Claude 初审：保留。教练模式下切换底部导航、根路由跳转和顶栏规则，/my-students 路由已存在。后来的几个 fix（d8d4f7b、2f4bcf4、6611def）改的是样式和新增路由，不是这个提交的逻辑。",
+      "keep": false,
+      "note": "2026-12-08 移出：不是干净改动。routes.tsx 读取 useAuthStore 的 coachMode，而这个提交里 AuthState 接口还没有这个字段（eea57ca 晚 2 分钟才加，且不是它的祖先），tsc 就能报出来。这是一个功能拆成两个提交造成的中间状态，类型检查能发现的问题也不在 reviewer 的范围内，所以也不改成 history 样本。原注：Claude 初审：保留。教练模式下切换底部导航、根路由跳转和顶栏规则，/my-students 路由已存在。后来的几个 fix（d8d4f7b、2f4bcf4、6611def）改的是样式和新增路由，不是这个提交的逻辑。",
       "commit": {
         "sha": "dd6042860bef526bf070036ed32a965c45fd5465",
         "date": "2026-04-16",

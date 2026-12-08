@@ -249,9 +249,10 @@ def test_old_results_without_turns_still_score(data: Path, repo: Path, tmp_path:
     run(data, out, repo, Script())
     doc = json.loads(out.read_text())
     for r in doc["samples"]:
-        for k in ("reviewer_status", "reviewer_turns", "reviewer_tool_calls"):
+        for k in ("reviewer_status", "reviewer_turns", "reviewer_tool_calls", "run"):
             del r[k]
     del doc["config"]["reviewer_max_turns"]
+    del doc["config"]["repeat"]
     out.write_text(json.dumps(doc, ensure_ascii=False))
     assert er.main(["--score", str(out)]) == er.EXIT_OK
     assert json.loads(out.read_text())["metrics"]["reviewer"]["turns_recorded"] == 0
@@ -271,3 +272,69 @@ def test_compares_with_the_run_sharing_most_samples(data: Path, repo: Path, tmp_
     run(data, results / "again.json", repo, Script())
     assert "与上次比较（" in (report := capsys.readouterr().out)
     assert "full.json，共同完成的样本 3 个" in report
+
+
+class Rounds(Script):
+    """Buggy reviews submit the next entry of ``rounds`` in turn (run with --jobs 1 to fix the order)."""
+
+    def __init__(self, rounds, **kw):
+        super().__init__(**kw)
+        self.rounds = list(rounds)
+        self.submitted = 0
+
+    def __call__(self, messages, tools):
+        if (messages[0]["content"] == REVIEWER_SYSTEM and messages[-1]["role"] != "user"
+                and "i <= items.length" in messages[1]["content"]):
+            self.buggy_findings = self.rounds[self.submitted % len(self.rounds)]
+            self.submitted += 1
+        return super().__call__(messages, tools)
+
+
+def test_repeat_pools_runs_and_reports_hit_rates(data: Path, repo: Path, tmp_path: Path, capsys):
+    results = tmp_path / "results"
+    run(data, results / "once.json", repo, Script())
+    doc = json.loads((results / "once.json").read_text())
+    doc["started"] = "2000-01-01T00:00:00+00:00"
+    (results / "once.json").write_text(json.dumps(doc, ensure_ascii=False))
+    capsys.readouterr()
+
+    out = results / "twice.json"
+    # history#1 and injected#1 find line 3; history#2 and injected#2 only line 13
+    assert run(data, out, repo, Rounds([(3, 9, 13), (13,)]), "--repeat", "2", "--jobs", "1") == er.EXIT_OK
+    doc = json.loads(out.read_text())
+    assert doc["config"]["repeat"] == 2
+    assert [er.run_key(r) for r in doc["samples"]] == [
+        ("history-aaa", 1), ("history-aaa", 2), ("clean-bbb", 1), ("clean-bbb", 2),
+        ("injected-ccc", 1), ("injected-ccc", 2)]
+    h = doc["metrics"]["datasets"]["history"]
+    assert (h["samples"], h["runs"], h["bugs"], h["hit"]) == (1, 2, 4, 1)
+    assert h["findings"]["per_sample"] == 1.5  # 2 reported in run 1 (line 9 refuted), 1 in run 2
+
+    report = capsys.readouterr().out
+    assert "3 个样本（history 1、clean 1、injected 1），每个样本跑 2 次" in report
+    assert "history-aaa：每次报告 2、1 条；fix1-1 命中 1/2，fix1-2 命中 0/2" in report
+    assert "clean-bbb：每次报告 1、1 条\n" in report
+    assert "once.json，共同完成的样本 3 个" in report
+    assert "配置变化：repeat 1 → 2" in report
+    assert "history 召回 1/2  50% → 1/4  25%" in report
+    assert "命中率变化：history-aaa/fix1-1 1/1 → 1/2，injected-ccc/m1-1 1/1 → 1/2" in report
+    assert "history-aaa#2 findings[0] src/calc.ts:13" in report
+
+
+def test_resume_with_repeat_reruns_only_unfinished_runs(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    assert run(data, out, repo, Script(fail_clean=True), "--repeat", "2") == er.EXIT_ERROR
+    doc = json.loads(out.read_text())
+    assert {er.run_key(r): r["status"] for r in doc["samples"] if r["status"] != "ok"} == {
+        ("clean-bbb", 1): "incomplete", ("clean-bbb", 2): "incomplete"}
+    assert "有 2 次审查没有完成" in capsys.readouterr().out
+
+    script = Script()
+    assert er.main(["--resume", str(out)], llm=FakeLLM(script)) == er.EXIT_OK
+    assert script.reviews == ["clean", "clean"]
+    doc = json.loads(out.read_text())
+    assert [er.run_key(r) for r in doc["samples"]] == [
+        ("history-aaa", 1), ("history-aaa", 2), ("clean-bbb", 1), ("clean-bbb", 2),
+        ("injected-ccc", 1), ("injected-ccc", 2)]
+    assert all(r["status"] == "ok" for r in doc["samples"])
+    assert er.main(["--repo", str(repo), "--dataset", str(data), "--repeat", "0"]) == er.EXIT_ERROR

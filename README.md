@@ -56,12 +56,14 @@ uv run python -m eval.inject_bugs --repo /home/shaopeng/smash_mate
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --dry-run   # 先看要跑哪些、粗估费用
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --note "改了 X"
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --no-verify            # 对比 verifier 的作用
+uv run python -m eval.run --repo /home/shaopeng/smash_mate --ids history-0daf0ba --repeat 3      # 同一个样本审查 3 次，看结果稳不稳
 uv run python -m eval.run --resume eval/results/<文件>.json   # 中断或有样本失败时继续
 uv run python -m eval.run --score eval/results/<文件>.json    # 人工判定后重新算分（不调用 API）
 ```
 
 - 每个样本按 `review --commit <提交> --paths <文件>` 审查：history 和 clean 在 `--repo` 里，injected 在 `eval/workspace/smash_mate` 里。评测时 `git_show` 只能看被审查的提交及更早的提交，看不到后来的修复。
 - 一条问题和标准答案在同一文件、行号相差不超过 5 行时，再调一次 `low` 强度的模型判断两者是不是同一个缺陷。被 verifier 驳回的问题也参与匹配，所以报告里同时有“最终报告”和“reviewer 候选”两个召回。
+- 同一个样本每次审查的结果可能不同。`--repeat N` 让每个样本审查 N 次（费用也是 N 倍），召回和精度按所有次数合计，报告里另列每个 bug 在 N 次里命中了几次。比较两版 prompt 时，用命中率比，不要只看一次的结果。
 - 结果写到 `eval/results/<时间戳>.json`，每跑完一个样本就保存一次，报告末尾和上一次同划分的结果比较。
 - 精度要人工判定：没命中标准答案的问题（clean 集上的全部问题）在报告末尾列出，在结果文件里给它们填 `"label": "real"` 或 `"false"`，再用 `--score` 重新算分；判定前精度显示为一个范围。模型判断错了，就直接改对应 judgment 的 `verdict`。
 

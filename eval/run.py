@@ -20,8 +20,12 @@ result file and run ``--score`` on it; until then precision is shown as a range.
 judge verdict, edit that judgment's ``verdict`` to ``same`` or ``different``. A label also
 overrides the judge for that finding's precision.
 
+One review of the same sample can differ from the next, so ``--repeat N`` reviews every sample N
+times. Each review is its own record (``run`` 1..N); recall and precision pool all of them, which
+makes recall the mean hit rate, and the report adds how often each bug was hit.
+
 Results go to ``eval/results/<timestamp>.json``. The file is rewritten after every sample, so
-``--resume`` can finish an interrupted run (it reruns the samples that did not finish). The
+``--resume`` can finish an interrupted run (it reruns the reviews that did not finish). The
 report is compared with the latest earlier result of the same split, over the samples both have.
 
 Every run costs real API money and sends the samples' code to the DeepSeek API.
@@ -72,8 +76,8 @@ HITS = ("same", "location_only")  # judgment verdicts that count as a hit
 LABELS = ("real", "false")
 JUDGMENT_NAMES = {"same": "同一缺陷", "different": "不是同一个", "location_only": "只按位置", "error": "判定失败"}
 
-# Rough cost of one sample, for --dry-run: the 305-line sample measured in docs/design.md.
-EST_COST_PER_SAMPLE = 0.3
+# Rough cost of one review, for --dry-run: the 2026-12-07 runs averaged $0.16 (max $0.37).
+EST_COST_PER_SAMPLE = 0.2
 
 Log = Callable[[str], None]
 
@@ -256,12 +260,22 @@ def review_config(cfg: dict[str, Any]) -> ReviewConfig:
     )
 
 
-def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str, Any],
+def run_key(record: dict[str, Any]) -> tuple[str, int]:
+    """(sample id, run number). Results written before --repeat existed have one run per sample."""
+    return record["id"], record.get("run", 1)
+
+
+def run_name(record: dict[str, Any], repeat: int) -> str:
+    return f"{record['id']}#{record.get('run', 1)}" if repeat > 1 else record["id"]
+
+
+def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str, Any], run: int = 1,
                log: Log | None = None, tool_log: Log | None = None) -> dict[str, Any]:
     """Review one sample and match its findings against the gold bugs. Never raises."""
     started = time.monotonic()
     record: dict[str, Any] = {
         "id": sample["id"],
+        "run": run,
         "dataset": sample["dataset"],
         "split": sample["split"],
         "commit": sample["commit"],
@@ -359,6 +373,15 @@ def bug_hits(record: dict[str, Any]) -> dict[str, tuple[bool, bool]]:
     return hits
 
 
+def hit_counts(records: list[dict[str, Any]]) -> dict[str, tuple[int, int]]:
+    """For runs of one sample: bug id → (runs whose final report hit it, runs)."""
+    counts: Counter[str] = Counter()
+    for r in records:
+        counts.update(bug for bug, (reported, _) in bug_hits(r).items() if reported)
+    bugs = [b["id"] for b in records[0]["bugs"]] if records else []
+    return {b: (counts[b], len(records)) for b in bugs}
+
+
 def _ratio(n: int, d: int) -> float | None:
     return n / d if d else None
 
@@ -434,7 +457,8 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
             _add_usage(judge_usage, r["judge_usage"])
         reported = f_count["reported"]
         out["datasets"][name] = {
-            "samples": len(recs),
+            "samples": len({r["id"] for r in recs}),
+            "runs": len(recs),
             "status": dict(Counter(r["status"] for r in recs)),
             "bugs": bugs,
             "hit": hit,
@@ -499,25 +523,50 @@ def _money(x: float | None) -> str:
     return "?" if x is None else f"${x:.2f}"
 
 
+def stability(records: list[dict[str, Any]], repeat: int) -> list[str]:
+    """Per sample reviewed more than once: findings reported in each run, and how often each bug was hit."""
+    runs: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in records:
+        runs[r["id"]].append(r)
+    rows = []
+    for sid, recs in runs.items():
+        if len(recs) < 2:
+            continue
+        recs = sorted(recs, key=run_key)
+        counts = "、".join(
+            str(sum(1 for f in r["findings"] if f["stage"] == "reported")) if r["status"] == "ok" else "未完成"
+            for r in recs
+        )
+        hits = "，".join(f"{bug} 命中 {h}/{n}" for bug, (h, n) in hit_counts(recs).items())
+        rows.append(f"  {sid}：每次报告 {counts} 条" + (f"；{hits}" if hits else ""))
+    if not rows:
+        return []
+    return ["", f"每个样本跑 {repeat} 次，各次的差异（没完成的一次按没命中计）："] + rows
+
+
 def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list[str] | None = None) -> str:
     cfg = doc["config"]
+    repeat = cfg.get("repeat", 1)
     records = doc["samples"]
-    by_ds = Counter(r["dataset"] for r in records)
+    by_ds = Counter(r["dataset"] for r in {r["id"]: r for r in records}.values())
+    times = f"，每个样本跑 {repeat} 次" if repeat > 1 else ""
     lines = [
-        f"eval：{SPLIT_NAMES[cfg['split']]}，{len(records)} 个样本（"
+        f"eval：{SPLIT_NAMES[cfg['split']]}，{sum(by_ds.values())} 个样本（"
         + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
-        + f"），模型 {cfg['model']}，effort {cfg['effort']}，verifier {'开' if cfg['verify'] else '关'}，"
+        + f"）{times}，模型 {cfg['model']}，effort {cfg['effort']}，verifier {'开' if cfg['verify'] else '关'}，"
         f"匹配{'用模型判断' if cfg['judge'] else '只看位置'}"
     ]
     if cfg.get("note"):
         lines.append(f"备注：{cfg['note']}")
+    unit = "次审查" if repeat > 1 else "个样本"
     failed = [r for r in records if r["status"] != "ok"]
     if failed:
-        lines.append(f"有 {len(failed)} 个样本没有完成，下面的数字按没命中计。用 --resume 重跑：")
-        lines.extend(f"  {r['id']}（{r['status']}）：{r['error'][:200]}" for r in failed)
-    missing = [i for i in cfg["sample_ids"] if i not in {r["id"] for r in records}]
+        lines.append(f"有 {len(failed)} {unit}没有完成，下面的数字按没命中计。用 --resume 重跑：")
+        lines.extend(f"  {run_name(r, repeat)}（{r['status']}）：{r['error'][:200]}" for r in failed)
+    have = {run_key(r) for r in records}
+    missing = [(i, k) for i in cfg["sample_ids"] for k in range(1, repeat + 1) if (i, k) not in have]
     if missing:
-        lines.append(f"还有 {len(missing)} 个样本没有跑。用 --resume 继续。")
+        lines.append(f"还有 {len(missing)} {unit}没有跑。用 --resume 继续。")
 
     lines += ["", "召回" + " " * 20 + "最终报告     reviewer 候选（含被驳回的）"]
     for name, d in metrics["datasets"].items():
@@ -570,10 +619,12 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
         f"用量：审查 {r['requests']} 次请求，输入 {r['input_tokens']:,} token（缓存命中 {_pct(r['cache_hit_rate'])}），"
         f"输出 {r['output_tokens']:,} token，约 {_money(r['cost_usd_peak'])}；匹配判定约 {_money(jd['cost_usd_peak'])}"
         f"（按高峰价估算，为上限）",
-        f"平均每个样本：{_money(_per(r['cost_usd_peak'], len(records)))}，{_per(u['sample_seconds'], len(records)) or 0:.0f} 秒；"
+        f"平均每{'次审查' if repeat > 1 else '个样本'}：{_money(_per(r['cost_usd_peak'], len(records)))}，"
+        f"{_per(u['sample_seconds'], len(records)) or 0:.0f} 秒；"
         f"样本累计 {u['sample_seconds'] / 60:.1f} 分钟" + (
             f"，整次 {doc['wall_seconds'] / 60:.1f} 分钟" if doc.get("wall_seconds") else ""),
     ]
+    lines += stability(records, repeat)
     if comparison:
         lines += ["", *comparison]
 
@@ -583,15 +634,24 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
         lines += ["", f"待人工判定（{len(pending)} 条）：在结果文件里给这些 finding 填 \"label\": \"real\" 或 \"false\"，"
                       "再运行 python -m eval.run --score <结果文件>"]
         for rec, i, fd in pending[:20]:
-            lines.append(f"  {rec['id']} findings[{i}] {fd['file']}:{fd['line']} {fd['summary'][:80]}")
+            lines.append(f"  {run_name(rec, repeat)} findings[{i}] {fd['file']}:{fd['line']} {fd['summary'][:80]}")
         if len(pending) > 20:
             lines.append(f"  …另有 {len(pending) - 20} 条")
     return "\n".join(lines) + "\n"
 
 
 def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[str]:
-    """Changes against an earlier result, over the samples that finished in both."""
-    done = lambda d: {r["id"]: r for r in d["samples"] if r["status"] == "ok"}  # noqa: E731
+    """Changes against an earlier result, over the samples that finished in both.
+
+    A sample run several times counts every finished run, so hits become hit rates.
+    """
+    def done(d: dict[str, Any]) -> defaultdict[str, list[dict[str, Any]]]:
+        runs: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in d["samples"]:
+            if r["status"] == "ok":
+                runs[r["id"]].append(r)
+        return runs
+
     cur, old = done(doc), done(prev)
     common = sorted(cur.keys() & old.keys())
     head = f"与上次比较（{_display(prev_path)}，共同完成的样本 {len(common)} 个）："
@@ -599,19 +659,21 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
         return [head + "没有可比的样本"]
     lines = [head]
     both = {r["id"] for r in doc["samples"]} & {r["id"] for r in prev["samples"]}
-    finished = lambda d: sum(1 for r in d["samples"] if r["id"] in both and r["status"] == "ok")  # noqa: E731
+    in_both = lambda d: [r for r in d["samples"] if r["id"] in both]  # noqa: E731
+    finished = lambda d: f"{sum(1 for r in in_both(d) if r['status'] == 'ok')}/{len(in_both(d))}"  # noqa: E731
     if finished(prev) != finished(doc):
-        lines.append(f"  完成 {finished(prev)}/{len(both)} → {finished(doc)}/{len(both)}")
+        lines.append(f"  完成 {finished(prev)} → {finished(doc)}")
+    setting = lambda d, k: d["config"].get(k, 1 if k == "repeat" else None)  # noqa: E731
     changed = [
-        f"{k} {prev['config'].get(k)} → {doc['config'].get(k)}"
-        for k in ("model", "effort", "verify", "judge", "prompt_hash")
-        if prev["config"].get(k) != doc["config"].get(k)
+        f"{k} {setting(prev, k)} → {setting(doc, k)}"
+        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat")
+        if setting(prev, k) != setting(doc, k)
     ]
     if changed:
         lines.append("  配置变化：" + "；".join(changed))
     model = doc["config"]["model"]
-    m_now = score([cur[i] for i in common], model)
-    m_old = score([old[i] for i in common], prev["config"]["model"])
+    m_now = score([r for i in common for r in cur[i]], model)
+    m_old = score([r for i in common for r in old[i]], prev["config"]["model"])
     for name, d in m_now["datasets"].items():
         o = m_old["datasets"].get(name)
         if not o:
@@ -619,19 +681,23 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
         if d["bugs"]:
             lines.append(f"  {name} 召回 {_recall(o['hit'], o['bugs']).strip()} → {_recall(d['hit'], d['bugs']).strip()}")
         lines.append(f"  {name} 每个样本报告 {o['findings']['per_sample']} → {d['findings']['per_sample']} 条")
-    gained, lost = [], []
+    gained, lost, rates = [], [], []
     for sid in common:
-        now_hits, old_hits = bug_hits(cur[sid]), bug_hits(old[sid])
-        for bug, (reported, _) in now_hits.items():
-            before = old_hits.get(bug, (False, False))[0]
-            if reported and not before:
-                gained.append(f"{sid}/{bug}")
-            elif before and not reported:
-                lost.append(f"{sid}/{bug}")
+        now_hits, old_hits = hit_counts(cur[sid]), hit_counts(old[sid])
+        for bug, (h, n) in now_hits.items():
+            oh, on = old_hits.get(bug, (0, 0))
+            if not on or h * on == oh * n:
+                continue
+            if n == on == 1:
+                (gained if h else lost).append(f"{sid}/{bug}")
+            else:
+                rates.append(f"{sid}/{bug} {oh}/{on} → {h}/{n}")
     if gained:
         lines.append("  新命中：" + "，".join(gained))
     if lost:
         lines.append("  不再命中：" + "，".join(lost))
+    if rates:
+        lines.append("  命中率变化：" + "，".join(rates))
     t_now, t_old = m_now["reviewer"], m_old["reviewer"]
     if t_now["turns_recorded"] and t_old["turns_recorded"]:
         lines.append(f"  reviewer 轮数中位 {_num(t_old['turns_median'])} → {_num(t_now['turns_median'])}")
@@ -693,13 +759,15 @@ def previous_result(doc: dict[str, Any], path: Path, directory: Path) -> tuple[d
 
 def label_problems(doc: dict[str, Any]) -> list[str]:
     problems = []
+    repeat = doc["config"].get("repeat", 1)
     for r in doc["samples"]:
+        name = run_name(r, repeat)
         for i, f in enumerate(r["findings"]):
             if f.get("label") not in (None, *LABELS):
-                problems.append(f"{r['id']} findings[{i}]：label 只能是 real、false 或 null，现在是 {f.get('label')!r}")
+                problems.append(f"{name} findings[{i}]：label 只能是 real、false 或 null，现在是 {f.get('label')!r}")
         for j in r["judgments"]:
             if j["verdict"] not in ("same", "different", "location_only", "error"):
-                problems.append(f"{r['id']} 的判定 {j['bug']}：verdict 只能是 same 或 different，现在是 {j['verdict']!r}")
+                problems.append(f"{name} 的判定 {j['bug']}：verdict 只能是 same 或 different，现在是 {j['verdict']!r}")
     return problems
 
 
@@ -723,6 +791,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  python -m eval.run --repo ../smash_mate --split train --limit 10   # 调 prompt 时先跑 10 个样本\n"
             "  python -m eval.run --repo ../smash_mate --split train              # 全部 train 样本\n"
             "  python -m eval.run --repo ../smash_mate --split train --no-verify  # 对比 verifier 的作用\n"
+            "  python -m eval.run --repo ../smash_mate --ids history-0daf0ba --repeat 3   # 看同一个样本几次结果是否一致\n"
             "  python -m eval.run --resume eval/results/<文件>.json                 # 继续没跑完的一次\n"
             "  python -m eval.run --score eval/results/<文件>.json                  # 人工判定后重新算分\n"
         ),
@@ -733,6 +802,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--datasets", default=",".join(DATASETS), help="逗号分隔，默认三个都跑")
     p.add_argument("--limit", type=int, help="只跑这么多个样本（各数据集轮流取，每次取到的相同）")
     p.add_argument("--ids", nargs="+", metavar="ID", help="只跑这些样本")
+    p.add_argument("--repeat", type=int, default=1, metavar="N",
+                   help="每个样本审查 N 次，按命中率比较（结果不稳定时用），费用也是 N 倍")
     p.add_argument("--out", type=Path, help="结果文件，默认 eval/results/<时间戳>.json")
     p.add_argument("--note", default="", help="记在结果里的备注，比如这次改了什么")
     p.add_argument("--model", default=os.environ.get("REVIEW_MODEL", DEFAULT_MODEL), help=f"默认 {DEFAULT_MODEL}")
@@ -796,6 +867,8 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
             repo = Path(doc["repo"]) if doc.get("repo") else args.repo
             log(f"继续 {_display(out)}，沿用它的配置（命令行上的审查选项不起作用）")
         else:
+            if args.repeat < 1:
+                raise DataError("--repeat 至少是 1")
             datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
             unknown = [d for d in datasets if d not in DATASETS]
             if unknown:
@@ -807,6 +880,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
                 "datasets": datasets,
                 "limit": args.limit,
                 "sample_ids": [s["id"] for s in samples],
+                "repeat": args.repeat,
                 "model": args.model,
                 "effort": args.effort,
                 "verify": not args.no_verify,
@@ -841,17 +915,20 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         print(f"错误：{exc}", file=sys.stderr)
         return EXIT_ERROR
 
-    done = {r["id"] for r in doc["samples"] if r["status"] == "ok"}
-    todo = [s for s in samples if s["id"] not in done]
-    by_ds = Counter(s["dataset"] for s in todo)
+    repeat = cfg.get("repeat", 1)
+    done = {run_key(r) for r in doc["samples"] if r["status"] == "ok"}
+    todo = [(s, k) for s in samples for k in range(1, repeat + 1) if (s["id"], k) not in done]
+    by_ds = Counter(s["dataset"] for s, _ in todo)
+    unit = "次审查" if repeat > 1 else "个样本"
     log(
-        f"要跑 {len(todo)} 个样本（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
-        + f"），粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每个样本约 ${EST_COST_PER_SAMPLE} 估）。"
+        f"要跑 {len(todo)} {unit}（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
+        + f"），粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每次审查约 ${EST_COST_PER_SAMPLE} 估）。"
         f"会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}"
     )
     if args.dry_run:
-        for s in todo:
-            log(f"  {s['id']}（{s['split']}，{s.get('diff_lines', '?')} 行，{len(s['bugs'])} 个 bug）")
+        for s, k in todo:
+            log(f"  {run_name({'id': s['id'], 'run': k}, repeat)}（{s['split']}，{s.get('diff_lines', '?')} 行，"
+                f"{len(s['bugs'])} 个 bug）")
         return EXIT_OK
 
     if llm is None:
@@ -862,17 +939,17 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
             return EXIT_ERROR
 
     order = {sid: n for n, sid in enumerate(cfg["sample_ids"])}
-    doc["samples"] = [r for r in doc["samples"] if r["id"] in done]
+    doc["samples"] = [r for r in doc["samples"] if run_key(r) in done]
     save(out, doc)
     wall = time.monotonic()
     counter = iter(range(1, len(todo) + 1))
 
-    def work(sample: dict[str, Any]) -> None:
-        sid = sample["id"]
+    def work(sample: dict[str, Any], k: int) -> None:
+        sid = run_name({"id": sample["id"], "run": k}, repeat)
         stage_log = (lambda m: log(f"  [{sid}] {m}")) if args.verbose else None
-        record = run_sample(sample, roots[sid], llm, cfg, log=stage_log, tool_log=stage_log)
+        record = run_sample(sample, roots[sample["id"]], llm, cfg, run=k, log=stage_log, tool_log=stage_log)
         with lock:
-            doc["samples"] = sorted([*doc["samples"], record], key=lambda r: order[r["id"]])
+            doc["samples"] = sorted([*doc["samples"], record], key=lambda r: (order[r["id"]], r.get("run", 1)))
             save(out, doc)
             n = next(counter)
         if record["status"] == "error":
@@ -887,7 +964,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
             f"{_money(cost)}，{record['elapsed']:.0f} 秒")
 
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
-    futures = [pool.submit(work, s) for s in todo]
+    futures = [pool.submit(work, s, k) for s, k in todo]
     try:
         for fut in as_completed(futures):
             fut.result()
