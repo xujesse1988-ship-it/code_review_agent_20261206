@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from conftest import FakeLLM, raw_tool_turn, scripted, text_turn, tool_turn
@@ -143,3 +144,17 @@ def test_calls_are_recorded_when_turns_run_out(repo: Path):
     assert result.status == "max_turns"
     assert [(c.turn, c.name, c.error) for c in result.calls] == [(1, "list_files", ""), (2, "list_files", ""),
                                                                   (3, "list_files", "")]
+
+
+def test_stop_ends_the_run_before_its_next_turn(repo: Path):
+    stop = threading.Event()
+
+    def respond(messages, tools):
+        stop.set()  # interrupted while this request was out
+        return tool_turn(("read_file", {"path": "src/calc.ts"}))
+
+    llm = FakeLLM(respond)
+    s = spec(repo)
+    s.stop = stop
+    result = run_agent(llm, s)
+    assert (result.status, result.error, result.turns, len(llm.calls)) == ("error", "已中断", 1, 1)

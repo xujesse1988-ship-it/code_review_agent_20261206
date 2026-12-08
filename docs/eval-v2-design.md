@@ -231,7 +231,7 @@ Claude 逐个读了 34 个 fix 的改动后整理，2026-12-08 经人确认：
   - 干净改动上，每个样本的误报 ≤ 0.3 条。
   - history 在 test 集上的 logic 召回 ≥ 60%。
 - **报告按仓库和缺陷类别分开统计**；`unclear` 的条数单列。
-- **其他类别的召回只报告，不设目标**：security、concurrency、resource 要等 M2 有了对应视角再定。
+- **其他类别的召回只报告，不设目标**：security、concurrency、resource 要等 M2 有了对应视角再定。视角已经有了（2026-12-08），目标等第一次四视角的 train 集结果出来再定。
 
 ### 样本量的局限
 
@@ -249,6 +249,7 @@ test 集有 12 个 history 样本（8 个 logic bug）和 10 个 clean 样本。
   - 全量一次约 $12。
   - 只跑 train 集（约 42 个样本）约 $8。
 - 两个仓库的 diff 比 smash_mate 小，所以这是偏高的估计。
+- 上面是只跑 logic 视角的价格。M2 的四个视角（2026-12-08 完成，eval 默认全跑）会让 reviewer 的费用变成约 4 倍，候选也更多。`--dry-run` 按视角数线性放大，train 集（42 个样本）给出 $34；四个 reviewer 共享缓存前缀、其他视角的候选通常更少，实际应低于这个数，第一次跑完再校准。只想看 logic 时用 `--lens logic`（约 $8）。
 
 ## smash_mate 的角色
 

@@ -26,7 +26,12 @@ MVP 是一个本地 Python CLI：读当前仓库的 git diff，找出改动中�
 
 ![review 流水线 · 6 步，两步调用大模型](images/architecture.png)
 
-reviewer 负责尽量多找候选，verifier 负责筛掉误报：被判为 refuted 的候选不会出现在报告里。M1 只跑 logic 一个视角，图中另外三个视角在 M2 加入。
+reviewer 负责尽量多找候选，verifier 负责筛掉误报：被判为 refuted 的候选不会出现在报告里。M1 只跑 logic 一个视角；M2（2026-12-08）起四个视角各由一个 reviewer 并行审查，`--lens` 可以只跑其中几个。
+
+四个视角会从不同角度报告同一个缺陷（例如 logic 说“越界读到 undefined”，security 说“越界读到别的租户的数据”），所以去重分两层，都在验证之后、只对没被驳回的发现做：
+
+- 同一类别、同一文件、行号相差不超过 2 行的，代码直接去重（M1 就有）。
+- 来自不同视角、同一文件、行号相差不超过 5 行的，按位置连成组，交给一次 `low` 思考强度、没有读代码工具的模型调用，判断哪些说的是同一个缺陷；每组重复只留排序最靠前的一条（严重程度高、验证结论更确定的优先），在备注里写明哪个视角也报告了它。同一视角的两条发现不合并：reviewer 报成两条，就当作两个问题。这次调用失败时什么都不丢，报告里提示可能有重复。
 
 实现上，文件和行号的校验提前到验证之前：文件不在 diff 里、行号超出文件范围的候选直接丢弃，不花 verifier 调用。“important 的行号要在改动附近”这条调级规则仍在验证之后执行。
 
@@ -92,7 +97,7 @@ class Verdict(BaseModel):
 **终端输出示例**
 
 ```text
-[important] src/cache.py:88  ttl=0 时条目永不过期   (confirmed)
+[important] src/cache.py:88  ttl=0 时条目永不过期   (logic，已确认)
   失败场景: set(k, v, ttl=0) 之后 get(k) 一直返回 v，调用方期望立即过期
   修复建议: ttl <= 0 时直接不写入缓存
 ```
@@ -114,7 +119,13 @@ class Verdict(BaseModel):
 - 用满轮数仍未提交就算审查失败（退出码 2），不强制它在最后一轮交结果：仓促交出的空列表看起来和“没发现问题”一样，比明确的失败更误导人。
 - 明确不报：风格、命名、格式；linter 或类型检查器能发现的问题；“可能”“建议考虑”这类猜测；只有推测需求才能算错的行为；缺测试、缺文档；不影响功能的性能微优化。
 - 没发现问题就返回空列表，这是正常结果，不要凑数。每个视角最多报 5 条，按严重程度排序。
-- 视角说明各写一段（M1 只用 logic，其余三个在 M2 加入）：logic（逻辑与边界）、security（注入、越权、敏感数据）、concurrency + resource（竞态、死锁、句柄和连接泄漏）、api_contract（签名、返回值、异常、默认值的语义变化是否破坏调用方）。
+- 视角说明各写一段，放在 user 消息末尾的 `<lens>` 里，system prompt 四个视角共用：
+    - logic（逻辑与边界）：条件、边界、空值、返回值、状态顺序。并发与竞态明确不归它管。
+    - security（安全）：越权、注入、认证与凭证、敏感数据外泄、出错时放行、外部输入缺少限制。权限要求以同类接口已有的检查、文档和测试为准；失败场景要写明谁从哪个入口发送什么、能读到或改到什么；写不出攻击路径的加固建议不报。
+    - concurrency（并发与资源）：先检查后操作、事务和锁不足、共享可变状态、异步顺序、死锁；资源泄漏和无上限增长。竞态填 category `concurrency`，泄漏填 `resource`。
+    - api_contract（接口约定）：签名、返回值、异常、默认值和对外格式的变化，而使用方没有跟着改。要用 grep 找到具体没跟着改的使用方才报；使用方不在 diff 里时，指向改动的定义处。
+    - logic 的说明是 M1 的原文，一字未改，所以只跑 logic 时 prompt 和 M2 之前完全相同（eval 的 prompt hash 也不变）。其他三个视角的说明只按通用的缺陷类别写，没有参考 eval 数据集里的 bug。
+- 跨视角去重的提示：只根据文字判断；根本原因相同、修好一处另一处也随之消失才算同一个缺陷；拿不准就当作不是。结果通过 `submit_duplicates` 交回，代码再检查编号是否存在、是否来自同一组。
 
 **Verifier 提示要点**
 
@@ -139,9 +150,9 @@ M1 使用 DeepSeek 的 `deepseek-v4-pro`，通过 OpenAI Python SDK 调用（`ba
 
 | 阶段 | 并发 | 思考强度 | 工具 | 轮数上限 | 结束方式 |
 | --- | --- | --- | --- | --- | --- |
-| Reviewer（M1 只有 logic） | 1 个 | `high` | 6 个只读工具 + `submit_findings` | 30 | 调用 `submit_findings` |
+| Reviewer | 每个视角一个，4 个并行 | `high` | 6 个只读工具 + `submit_findings` | 30 | 调用 `submit_findings` |
 | Verifier | 每条候选一个，并行 | `high` | 6 个只读工具 + `submit_verdict` | 25 | 调用 `submit_verdict` |
-| 去重合并（M2） | 仅在同一位置有多条时调用 | `low` | 无 | 1 | JSON 输出 |
+| 跨视角去重 | 每次审查最多一次，只在不同视角的发现位置相近时调用 | `low` | 只有 `submit_duplicates` | 2（回答一次，忘了提交再提醒一次） | 调用 `submit_duplicates` |
 
 **关键参数**（依据 [DeepSeek API 文档](https://api-docs.deepseek.com/)，2026-12-06 查阅）
 
@@ -152,7 +163,7 @@ M1 使用 DeepSeek 的 `deepseek-v4-pro`，通过 OpenAI Python SDK 调用（`ba
 - **tool_choice**：用默认值。模型结束时没有调用提交工具，就追加一条消息要求它提交，最多重试一次。
 - **max_tokens**：每次响应 16,000；轮数上限由自己的循环控制。verifier 原来是 15 轮，2026-12-08 提到 25 轮：在 train 集上，规则收紧后约 1/12 的候选在 15 轮内验证不完，按未验证进了报告，其中大约一半是误报。
 - **异常结束**：检查 `finish_reason`，遇到 `length` 等异常值时该路记为“未完成”，不中断整次 review。
-- **上下文缓存**：DeepSeek 自动缓存相同前缀，无需配置。保持 `tools` 列表和 system prompt 固定，diff 放在第一条 user 消息里，让同一角色的请求（尤其是多个 verifier）共享“工具 + system + diff”前缀。用 `usage.prompt_cache_hit_tokens` 和 `usage.prompt_cache_miss_tokens` 观察命中情况。
+- **上下文缓存**：DeepSeek 自动缓存相同前缀，无需配置。保持 `tools` 列表和 system prompt 固定，diff 放在第一条 user 消息里，让同一角色的请求（尤其是多个 verifier）共享“工具 + system + diff”前缀。四个视角的 reviewer 用同一份 system prompt 和工具列表，视角说明放在 diff 之后，所以它们也共享这段前缀；四个 reviewer 同时发出第一个请求时，这段前缀可能还没进缓存，要看 eval 里的命中率决定是否让其中一个先跑一轮。用 `usage.prompt_cache_hit_tokens` 和 `usage.prompt_cache_miss_tokens` 观察命中情况。
 - **并发**：用 `ThreadPoolExecutor` 并行跑 verifier。账号级并发上限为 Pro 500、Flash 2500，超出返回 429。
 - **错误处理**：OpenAI SDK 默认自动重试 2 次。按从具体到宽泛的顺序捕获 `openai.RateLimitError` → `openai.APIStatusError` → `openai.APIConnectionError`，单个 reviewer 或 verifier 失败只影响它自己那一路。
 - **用量与成本**：累加每轮的 `usage`，报告末尾输出 token 数、缓存命中率、耗时和估算费用。Pro 高峰期每百万 token：缓存命中输入 $0.044、未命中输入 $1.32、输出 $3.96，低峰期半价（[价格页](https://api-docs.deepseek.com/quick_start/pricing)）。
@@ -196,7 +207,7 @@ agent 读的是不可信的代码，所以它只能读、不能写，也不能�
 **运行方式**
 
 - 生成候选：`python -m eval.build_dataset --repo /home/shaopeng/smash_mate`，把候选修复提交和干净提交清单写到 `eval/data/candidates/`；`python -m eval.inject_bugs --repo /home/shaopeng/smash_mate` 在 smash_mate 的克隆里植入缺陷、跑测试确认，把生效的植入放进写那几行代码的提交的副本里，写到同一目录。至今没修的 bug 追溯不到引入提交，手工写进同一目录的 `manual.json`，注明是谁、怎么发现的；被测 agent 自己找到的 bug 不放进来，免得召回虚高。人工把要用的标成 `keep: true` 后，`build_dataset` 加 `--finalize` 检查并写入 `eval/data/history.jsonl`、`clean.jsonl` 和 `injected.jsonl`，同时按固定种子划分 train/test。
-- 跑评测：`python -m eval.run --repo /home/shaopeng/smash_mate --split train`，结果写到 `eval/results/<时间戳>.json`，每次存档并和上一次同划分的结果对比；最终结论只看 `--split test`。`--limit 10` 取固定的 10 个样本，`--repeat N` 让每个样本审查 N 次、按命中率比较（单次结果不稳定），`--reverify <结果文件>` 只重跑 verifier、复核同一批候选（比较 verifier 的改动时排除 reviewer 的随机性），`--resume` 继续中断的运行，`--score` 在人工判定之后重新算分。评测时审查 agent 的 `git_show` 只能看被审查的提交及其祖先，看不到后来的修复，也看不到植入前的代码。
+- 跑评测：`python -m eval.run --repo /home/shaopeng/smash_mate --split train`，结果写到 `eval/results/<时间戳>.json`，每次存档并和上一次同划分的结果对比；最终结论只看 `--split test`。`--limit 10` 取固定的 10 个样本，`--repeat N` 让每个样本审查 N 次、按命中率比较（单次结果不稳定），`--lens` 选 reviewer 的视角（默认四个，和 M2 之前的结果比较时用 `--lens logic`），`--reverify <结果文件>` 只重跑 verifier、复核同一批候选（比较 verifier 的改动时排除 reviewer 的随机性），`--resume` 继续中断的运行，`--score` 在人工判定之后重新算分。评测时审查 agent 的 `git_show` 只能看被审查的提交及其祖先，看不到后来的修复，也看不到植入前的代码。
 - 每次运行都会花真实的 API 费用，并把 smash_mate 的代码发送到 DeepSeek API。调 prompt 时先在 10 个样本的子集上跑，确定改动前再跑全量。
 
 ## 项目结构与里程碑
@@ -217,7 +228,8 @@ code_review_agent/
 │   ├── models.py      # Finding、Verdict 的 Pydantic 定义
 │   ├── reviewer.py    # 单个视角的审查
 │   ├── verifier.py    # 单条候选的验证
-│   ├── pipeline.py    # 编排：审查 → 文件行号校验 → 验证 → 调级 → 去重 → 排序
+│   ├── dedupe.py      # 跨视角去重：按位置分组，一次模型调用判断是否同一缺陷
+│   ├── pipeline.py    # 编排：审查（各视角并行）→ 文件行号校验 → 验证 → 调级 → 去重 → 排序
 │   └── report.py      # 终端与 JSON 输出
 ├── eval/
 │   ├── build_dataset.py
@@ -240,14 +252,14 @@ review --show-plausible         # 同时展示 verifier 判为 plausible 的问�
 review --no-verify              # 跳过 verifier，用于对比效果
 review -v                       # 显示工具调用、被丢弃的候选和验证依据
 review --log-file calls.jsonl   # 把每次模型调用（发送的消息、完整回复、用量）记到 JSONL 文件
-review --lens logic,security    # 只跑指定视角（M2）
+review --lens logic,security    # 只跑指定视角；默认四个全跑
 ```
 
 **里程碑**
 
 1. **M0 基线**：用 Claude Code 自带的 `/code-review` 在 5 到 10 个真实改动上跑一遍，记录它找到了什么、漏了什么，作为对照组；同时开始收集 eval 样本。
 2. **M1 单路 MVP**：diff 解析、DeepSeek 接入与工具循环、6 个只读工具和提交工具、一个 logic reviewer、verifier、终端输出。完成标准：在自己的仓库上跑通，输出带 `failure_scenario` 的 finding。已达到（2026-12-07），并提前做了原定在 M2 的行号校验、去重、JSON 输出和用量统计。真实 API 上的 eval 基线和当前结论见 [eval-2026-12-07.md](eval-2026-12-07.md)：完成标准达到，但“精度优先”的原则还没达到。
-3. **M2 完整流水线**：4 个视角并行、跨视角去重，以及 eval 脚本。完成标准：eval 能端到端跑完并出报告，定下召回和精度的目标值。eval 脚本已提前完成并跑出基线；4 个视角还没做。
+3. **M2 完整流水线**：4 个视角并行、跨视角去重，以及 eval 脚本。完成标准：eval 能端到端跑完并出报告，定下召回和精度的目标值。eval 脚本已提前完成并跑出基线，目标值已定（2026-12-08）。4 个视角、跨视角去重和 `--lens` 已完成（2026-12-08），eval 记录每个视角的轮数，报告按视角列出候选、精度和独有的命中；单元测试用假模型覆盖，还没在真实 API 上跑过。security、concurrency、resource 的召回目标等第一次四视角 train 集结果出来再定。
 4. **M3 用 eval 调优**：调 prompt、effort 和视角划分，对比有无 verifier。完成标准：达到 M2 定下的目标，再决定是否接入 GitHub。
 
 ## 风险与待定问题
@@ -259,7 +271,7 @@ review --lens logic,security    # 只跑指定视角（M2）
 - **以后更换模型供应商**：模型调用只在 `llm.py` 里，`agent_loop.py` 只依赖它的统一接口。换成 Claude 等只需新增一个实现，再重新跑 eval 对比。
 - **看不到运行时行为**：动态派发、反射、配置驱动的逻辑容易误判。这类问题由 verifier 判为 `plausible` 并标注出来；以后可以加一个在沙箱里跑测试的工具。
 - **大 diff**：MVP 超过阈值就拒绝并提示缩小范围，M2 之后改为按文件分片审查。
-- **成本随候选数增长**：每条候选都要跑一次 verifier。每个视角最多报 5 条，用来限制上限。实测（2026-12-06）：smash_mate 一个 305 行改动的文件、4 条候选，共 36 次请求、64 万输入 token（缓存命中 83%），约 $0.28（按高峰价），耗时约 4 分钟。
+- **成本随候选数增长**：每条候选都要跑一次 verifier。每个视角最多报 5 条，用来限制上限。四个视角时 reviewer 的费用约是只跑 logic 的 4 倍，候选也更多；M3 要用 eval 看每个视角独有的命中，决定哪些视角值得这份钱。实测（2026-12-06）：smash_mate 一个 305 行改动的文件、4 条候选，共 36 次请求、64 万输入 token（缓存命中 83%），约 $0.28（按高峰价），耗时约 4 分钟。
 
 **待定问题**
 

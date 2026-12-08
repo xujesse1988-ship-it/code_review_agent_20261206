@@ -28,7 +28,7 @@ def test_important_finding_exits_1(repo: Path, use_fake, capsys):
     out = capsys.readouterr().out
     assert code == 1
     assert "本次改动引入的问题（1）" in out
-    assert "[important] src/calc.ts:3  循环越界   (已确认)" in out
+    assert "[important] src/calc.ts:3  循环越界   (logic，已确认)" in out
     assert "缓存命中 60%" in out and "按高峰价估算" in out
 
 
@@ -56,7 +56,9 @@ def test_json_output(repo: Path, use_fake, capsys):
     assert [(f["line"], f["severity"], f["verdict"]) for f in data["hidden_plausible"]] == [
         (14, "pre_existing", "plausible")]
     assert data["scope"]["files"] == ["src/calc.ts"]
-    assert data["usage"]["requests"] == 4
+    assert data["usage"]["requests"] == 4 * 2 + 2  # four lenses, two verifiers
+    assert [(x["lens"], x["status"], x["submitted"]) for x in data["lenses"]] == [
+        ("logic", "ok", 2), ("security", "ok", 0), ("concurrency", "ok", 0), ("api_contract", "ok", 0)]
 
 
 def test_log_file_records_every_request(repo: Path, use_fake, tmp_path: Path, capsys):
@@ -65,7 +67,7 @@ def test_log_file_records_every_request(repo: Path, use_fake, tmp_path: Path, ca
     assert cli.main(["--repo", str(repo), "--commit", "HEAD", "--json", "-q", "--log-file", str(log)]) == 1
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(calls) == len(llm.calls) == json.loads(capsys.readouterr().out)["usage"]["requests"]
-    assert [c["stage"] for c in calls] == ["reviewer", "reviewer", "verifier"]
+    assert sorted(c["stage"] for c in calls) == ["reviewer"] * 8 + ["verifier"]
 
 
 def test_unwritable_log_file_stops_before_any_call(repo: Path, use_fake, tmp_path: Path, capsys):
@@ -84,7 +86,7 @@ def test_plausible_hidden_unless_asked(repo: Path, use_fake, capsys):
     use_fake(responder([finding(3, summary="循环越界")], verdicts={3: "plausible"}))
     assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--show-plausible"]) == 1
     out = capsys.readouterr().out
-    assert "[important] src/calc.ts:3  循环越界   (可能成立)" in out and "未展示" not in out
+    assert "[important] src/calc.ts:3  循环越界   (logic，可能成立)" in out and "未展示" not in out
 
 
 def test_incomplete_review_exits_2(repo: Path, use_fake, capsys):
@@ -151,3 +153,15 @@ def test_read_env_file_value(tmp_path: Path, content: str, expected):
     path.write_text(content)
     assert cli.read_env_file_value(path, "DEEPSEEK_API_KEY") == expected
     assert cli.read_env_file_value(tmp_path / "missing.env", "DEEPSEEK_API_KEY") is None
+
+
+def test_lens_option(repo: Path, use_fake, capsys):
+    llm = use_fake(responder([finding(3)]))
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--json", "--lens", "security, logic,security"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [x["lens"] for x in data["lenses"]] == ["security", "logic"]
+    assert len(llm.calls) == 2 * 2 + 1
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--repo", str(repo), "--commit", "HEAD", "--lens", "logic,style"])
+    assert exc.value.code == 2 and "没有视角 style" in capsys.readouterr().err

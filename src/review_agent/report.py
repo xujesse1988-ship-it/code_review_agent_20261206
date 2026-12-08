@@ -18,9 +18,10 @@ def _c(text: str, code: str, color: bool) -> str:
 def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = False) -> str:
     lines: list[str] = []
     skipped = f"，跳过 {len(result.skipped)} 个文件" if result.skipped else ""
+    lenses = f"；视角：{'、'.join(r.lens for r in result.reviewers)}" if result.reviewers else ""
     lines.append(
         f"审查范围：{result.description}，{len(result.files)} 个文件，"
-        f"+{result.additions}/-{result.deletions} 行{skipped}"
+        f"+{result.additions}/-{result.deletions} 行{skipped}{lenses}"
     )
     if result.redactions:
         lines.append(_c(f"注意：diff 中有 {result.redactions} 处疑似密钥，发送前已打码", "33", color))
@@ -55,11 +56,18 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
     unverified = [i for i in result.incomplete if i.stage == "verifier"]
     if unverified:
         lines.append(_c(f"{len(unverified)} 条问题验证未完成，已按“未验证”保留。", "33", color))
+    for inc in result.incomplete:
+        if inc.stage == "dedupe":
+            lines.append(_c(f"跨视角去重没有完成（{inc.status}），不同视角报告的同一个问题可能重复出现。", "33", color))
     if result.hidden_plausible:
         lines.append(_c(f"另有 {len(result.hidden_plausible)} 条“可能成立”的问题未展示（成立与否取决于代码里确认不了的条件），"
                         "加 --show-plausible 查看。", "dim", color))
     if result.hidden_nits:
         lines.append(_c(f"另有 {result.hidden_nits} 条 nit 未展示，加 --show-nits 查看。", "dim", color))
+    if verbose and len(result.reviewers) > 1:
+        lines.append(_c("各视角：" + "；".join(
+            f"{r.lens} {r.turns} 轮、{r.tool_calls} 次工具调用、提交 {r.submitted} 条"
+            + ("" if r.status == "ok" else f"（未完成：{r.status}）") for r in result.reviewers), "dim", color))
     if verbose and result.dropped:
         lines.append(_c(f"已丢弃 {len(result.dropped)} 条候选：", "dim", color))
         for d in result.dropped:
@@ -71,7 +79,7 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
 
 
 def _render_finding(f: Finding, color: bool, verbose: bool) -> list[str]:
-    head = f"[{f.severity}] {f.file}:{f.line}  {f.summary}   ({_VERDICT_LABEL.get(f.verdict, f.verdict)})"
+    head = f"[{f.severity}] {f.file}:{f.line}  {f.summary}   ({f.category}，{_VERDICT_LABEL.get(f.verdict, f.verdict)})"
     out = [_c(head, f.severity, color)]
     out.append(_field("失败场景", f.failure_scenario))
     if f.suggested_fix.strip():
@@ -118,6 +126,11 @@ def to_json(result: ReviewResult) -> dict[str, Any]:
             "redactions": result.redactions,
         },
         "complete": result.reviewer_ok,
+        "lenses": [
+            {"lens": r.lens, "status": r.status, "error": r.error, "turns": r.turns, "tool_calls": r.tool_calls,
+             "submitted": r.submitted}
+            for r in result.reviewers
+        ],
         "findings": [f.model_dump() for f in result.findings],
         "hidden_nits": result.hidden_nits,
         "hidden_plausible": [f.model_dump() for f in result.hidden_plausible],

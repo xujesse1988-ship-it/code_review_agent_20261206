@@ -45,6 +45,10 @@ Results go to ``eval/results/<timestamp>.json``. The file is rewritten after eve
 ``--resume`` can finish an interrupted run (it reruns the reviews that did not finish). The
 report is compared with the latest earlier result of the same split, over the samples both have.
 
+``--lens`` picks the reviewer lenses (default: all four, as the CLI does). Each record keeps every
+lens's turns and tool calls, and the report breaks candidates, precision and gold hits down by lens.
+Results from before the other lenses existed ran the logic lens alone.
+
 Every run costs real API money and sends the samples' code to the DeepSeek API.
 """
 
@@ -71,14 +75,14 @@ from pydantic import Field
 
 from review_agent.agent_loop import AgentSpec, CallRecord, run_agent
 from review_agent.calllog import CallLog, Trace
-from review_agent.cli import API_KEY_VAR, read_env_file_value
+from review_agent.cli import API_KEY_VAR, parse_lenses, read_env_file_value
 from review_agent.diff import DiffSpec
 from review_agent.llm import DEFAULT_MODEL, DeepSeekClient, LLMClient, LLMError, Usage
-from review_agent.models import FindingDraft, StrictModel, SubmitFindings, Verdict
+from review_agent.models import FindingDraft, StrictModel, SubmitDuplicates, SubmitFindings, Verdict
 from review_agent.pipeline import (
     SEVERITY_DOWNGRADE_NOTE, ReviewAborted, ReviewConfig, ReviewResult, run_review, verify_candidates,
 )
-from review_agent.prompts import LENSES, REVIEWER_SYSTEM, VERIFIER_SYSTEM
+from review_agent.prompts import DEDUPE_SYSTEM, LENS_NAMES, LENSES, REVIEWER_SYSTEM, VERIFIER_SYSTEM
 from review_agent.repo import GitError, repo_root, resolve_commit
 from review_agent.tools import Tool, ToolRegistry, strict_schema
 
@@ -98,14 +102,16 @@ HITS = ("same", "location_only")  # judgment verdicts that count as a hit
 LABELS = ("real", "false", "unclear")
 JUDGMENT_NAMES = {"same": "同一缺陷", "different": "不是同一个", "location_only": "只按位置", "error": "判定失败"}
 
-# Rough cost of one review, for --dry-run: the 2026-12-07 runs averaged $0.16 (max $0.37).
+# Rough cost of one review with one lens, for --dry-run: the 2026-12-07 runs (logic only) averaged
+# $0.16 (max $0.37). More lenses mean more reviewers and more candidates to verify, so it is scaled by them.
 EST_COST_PER_SAMPLE = 0.2
 # Rough cost of verifying one candidate: about half the requests of those runs went to ~15 verifiers.
 EST_COST_PER_CANDIDATE = 0.05
 STAGES = ("reported", "plausible", "refuted", "duplicate")
 # config keys that results written before the key existed had implicitly
 # what results written before a setting was recorded ran with
-CONFIG_DEFAULTS = {"repeat": 1, "plausible_hidden": False, "reviewer_max_turns": 30, "verifier_max_turns": 15}
+CONFIG_DEFAULTS = {"repeat": 1, "plausible_hidden": False, "reviewer_max_turns": 30, "verifier_max_turns": 15,
+                   "lenses": ["logic"]}
 
 Log = Callable[[str], None]
 
@@ -274,9 +280,14 @@ def usage_dict(u: Usage) -> dict[str, int]:
     }
 
 
+def run_lenses(cfg: dict[str, Any]) -> list[str]:
+    return list(cfg.get("lenses", CONFIG_DEFAULTS["lenses"]))
+
+
 def review_config(cfg: dict[str, Any]) -> ReviewConfig:
     default = ReviewConfig()
     return ReviewConfig(
+        lenses=tuple(run_lenses(cfg)),
         reviewer_max_turns=cfg.get("reviewer_max_turns", default.reviewer_max_turns),
         verifier_max_turns=cfg.get("verifier_max_turns", default.verifier_max_turns),
         effort=cfg["effort"],
@@ -306,14 +317,14 @@ def candidate_stages(result: ReviewResult) -> list[tuple[Any, str]]:
     return out
 
 
-def call_dict(call: CallRecord) -> dict[str, Any]:
+def call_dict(call: CallRecord, lens: str) -> dict[str, Any]:
     """A reviewer tool call for the result file. The output itself is left out: the commit and the
     arguments reproduce it."""
     try:
         args: Any = json.loads(call.arguments or "{}")
     except json.JSONDecodeError:
         args = call.arguments  # kept as the model sent it
-    return {"turn": call.turn, "tool": call.name, "args": args, "output_chars": call.output_chars,
+    return {"lens": lens, "turn": call.turn, "tool": call.name, "args": args, "output_chars": call.output_chars,
             "error": call.error, "truncated": call.truncated}
 
 
@@ -351,6 +362,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
         "reviewer_status": None,
         "reviewer_turns": None,
         "reviewer_tool_calls": None,
+        "reviewer_lenses": None,
         "reviewer_calls": None,
         "usage": usage_dict(Usage()),
         "judge_usage": usage_dict(Usage()),
@@ -372,9 +384,14 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
     record["usage"] = usage_dict(result.usage)
     record["reviewer_status"] = next(
         (i.status for i in result.incomplete if i.stage.startswith("reviewer")), "ok")
-    record["reviewer_turns"] = result.reviewer_turns
-    record["reviewer_tool_calls"] = result.reviewer_tool_calls
-    record["reviewer_calls"] = [call_dict(c) for c in result.reviewer_calls]
+    record["reviewer_turns"] = result.reviewer_turns  # the most any lens took
+    record["reviewer_tool_calls"] = result.reviewer_tool_calls  # all lenses together
+    record["reviewer_lenses"] = [
+        {"lens": lr.lens, "status": lr.status, "turns": lr.turns, "tool_calls": lr.tool_calls,
+         "submitted": lr.submitted, "usage": usage_dict(lr.usage)}
+        for lr in result.reviewers
+    ]
+    record["reviewer_calls"] = [call_dict(c, lr.lens) for lr in result.reviewers for c in lr.calls]
     if not result.reviewer_ok:
         record["status"] = "incomplete"
         record["error"] = "；".join(
@@ -426,7 +443,7 @@ def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[s
     try:
         result = verify_candidates(
             root, DiffSpec("commit", commit=src["commit"], paths=src["paths"]), llm, review_config(cfg),
-            [as_draft(f) for f in src["findings"]], log=log, trace=trace,
+            [(as_draft(f), f.get("lens", "logic")) for f in src["findings"]], log=log, trace=trace,
         )
     except Exception as exc:  # one broken sample must not end a paid run
         error = str(exc) if isinstance(exc, ReviewAborted) else f"{type(exc).__name__}: {exc}"
@@ -607,6 +624,47 @@ def repo_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def lens_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per lens: where its candidates ended up, the precision of those it got into the report, the gold
+    bugs it found and its turns. A bug counts as found when a finding of the lens that the verifier let
+    through hit it: reported, or dropped as a repeat of another lens's finding. ``bugs_only`` counts the
+    bugs no other lens found in the same review."""
+    out: dict[str, dict[str, Any]] = {}
+    turns: defaultdict[str, list[int]] = defaultdict(list)
+
+    def row(lens: str) -> dict[str, Any]:
+        return out.setdefault(lens, {"candidates": 0, **{k: 0 for k in STAGES}, "real": 0, "false": 0,
+                                     "unclear": 0, "unknown": 0, "bugs_hit": 0, "bugs_only": 0, "at_limit": 0})
+
+    for r in records:
+        for lr in r.get("reviewer_lenses") or []:
+            row(lr["lens"])["at_limit"] += lr["status"] == "max_turns"
+            turns[lr["lens"]].append(lr["turns"])
+        for i, f in enumerate(r["findings"]):
+            d = row(f.get("lens", "logic"))
+            d["candidates"] += 1
+            d[f["stage"]] += 1
+            if f["stage"] == "reported":
+                d[truth(r, i)] += 1
+        found: defaultdict[str, set[str]] = defaultdict(set)  # bug → lenses
+        for j in r["judgments"]:
+            f = r["findings"][j["finding"]]
+            if j["verdict"] in HITS and f["stage"] in ("reported", "duplicate"):
+                found[j["bug"]].add(f.get("lens", "logic"))
+        for lenses in found.values():
+            for lens in lenses:
+                row(lens)["bugs_hit"] += 1
+                row(lens)["bugs_only"] += len(lenses) == 1
+    order = {name: n for n, name in enumerate(LENS_NAMES)}
+    result = {}
+    for lens in sorted(out, key=lambda x: order.get(x, len(order))):
+        d = out[lens]
+        d["turns_median"] = _median(turns[lens])
+        d.update(precision(d))
+        result[lens] = d
+    return result
+
+
 def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
     """Metrics per dataset and overall, from the stored records alone (no API calls)."""
     out: dict[str, Any] = {"datasets": {}}
@@ -688,6 +746,7 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
     out.update(precision(totals))
     out["precision_ci"] = precision_ci(totals, _runs_per_sample(records))
     out["repos"] = repo_metrics(records)
+    out["lenses"] = lens_metrics(records)
     out["judgments"] = dict(judge_verdicts)
     out["reviewer"] = reviewer_stats(records)
     for name, d in out["datasets"].items():
@@ -762,8 +821,8 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
     lines = [
         f"eval：{SPLIT_NAMES[cfg['split']]}，{sum(by_ds.values())} 个样本（"
         + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
-        + f"）{times}，模型 {cfg['model']}，effort {cfg['effort']}，verifier {'开' if cfg['verify'] else '关'}，"
-        f"匹配{'用模型判断' if cfg['judge'] else '只看位置'}"
+        + f"）{times}，视角 {'、'.join(run_lenses(cfg))}，模型 {cfg['model']}，effort {cfg['effort']}，"
+        f"verifier {'开' if cfg['verify'] else '关'}，匹配{'用模型判断' if cfg['judge'] else '只看位置'}"
     ]
     if cfg.get("reverify_of"):
         lines.append(f"只重跑了 verifier：复核 {_display(Path(cfg['reverify_of']))} 里 reviewer 给出的候选，"
@@ -821,6 +880,7 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
                     if d["findings"].get("reported") else "—")
             lines.append(f"  {name:<20}{everything:<24}{logic:<24}{prec}")
         lines.append("")
+    lines += lens_report(metrics.get("lenses") or {}, run_lenses(cfg))
     total = lambda k: sum(d["findings"].get(k, 0) for d in metrics["datasets"].values())  # noqa: E731
     unverified = sum(d["verifier_incomplete"] for d in metrics["datasets"].values())
     if cfg["verify"]:
@@ -873,6 +933,20 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
     return "\n".join(lines) + "\n"
 
 
+def lens_report(lenses: dict[str, Any], configured: list[str]) -> list[str]:
+    """The per-lens table, when more than one lens ran."""
+    if len(configured) < 2 or not lenses:
+        return []
+    lines = ["", "按视角：        候选  进报告  驳回  plausible  重复   精度      找到标准答案（独有）  轮数中位  用满轮数"]
+    for lens, d in lenses.items():
+        prec = _precision(d) if d["reported"] - d["unclear"] > 0 else "—"
+        found = f"{d['bugs_hit']}（{d['bugs_only']}）"
+        lines.append(f"  {lens:<14}{d['candidates']:<6}{d['reported']:<8}{d['refuted']:<6}{d['plausible']:<11}"
+                     f"{d['duplicate']:<7}{prec:<10}{found:<20}{_num(d['turns_median']):<10}{d['at_limit']}")
+    lines += ["  （“重复”含被跨视角去重合并的；“找到”算进报告或被合并的发现命中的 bug）", ""]
+    return lines
+
+
 def _precision(m: dict[str, Any]) -> str:
     lo, hi = m["precision_low"], m["precision_high"]
     return _pct(lo) if lo == hi else f"{_pct(lo)}–{_pct(hi)}"
@@ -904,7 +978,7 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
     setting = lambda d, k: d["config"].get(k, CONFIG_DEFAULTS.get(k))  # noqa: E731
     changed = [
         f"{k} {setting(prev, k)} → {setting(doc, k)}"
-        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden",
+        for k in ("model", "lenses", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden",
                   "reviewer_max_turns", "verifier_max_turns")
         if setting(prev, k) != setting(doc, k)
     ]
@@ -1021,10 +1095,15 @@ def label_problems(doc: dict[str, Any]) -> list[str]:
     return problems
 
 
-def prompt_hash() -> str:
-    """Fingerprint of everything the model is told, so results show when the prompts changed."""
-    parts = [REVIEWER_SYSTEM, VERIFIER_SYSTEM, json.dumps(LENSES, ensure_ascii=False, sort_keys=True), JUDGE_SYSTEM,
+def prompt_hash(lenses: Iterable[str] = ("logic",)) -> str:
+    """Fingerprint of everything the model is told with these lenses, so results show when the prompts
+    changed. With the logic lens alone it is what it was before the other lenses (and dedupe) existed."""
+    lenses = list(lenses)
+    parts = [REVIEWER_SYSTEM, VERIFIER_SYSTEM,
+             json.dumps({k: LENSES[k] for k in lenses}, ensure_ascii=False, sort_keys=True), JUDGE_SYSTEM,
              json.dumps([strict_schema(m) for m in (SubmitFindings, Verdict, Judgment)], ensure_ascii=False)]
+    if len(lenses) > 1:
+        parts += [DEDUPE_SYSTEM, json.dumps(strict_schema(SubmitDuplicates), ensure_ascii=False)]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:10]
 
 
@@ -1061,6 +1140,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, help="结果文件，默认 eval/results/<时间戳>.json")
     p.add_argument("--note", default="", help="记在结果里的备注，比如这次改了什么")
     p.add_argument("--model", default=os.environ.get("REVIEW_MODEL", DEFAULT_MODEL), help=f"默认 {DEFAULT_MODEL}")
+    p.add_argument("--lens", type=parse_lenses, default=LENS_NAMES, metavar="LENSES",
+                   help=f"reviewer 的视角，逗号分隔；默认全部：{','.join(LENS_NAMES)}。"
+                        "和 M2 之前只有 logic 视角的结果比较时用 --lens logic")
     p.add_argument("--effort", default="high", help="reviewer 和 verifier 的 reasoning_effort，默认 high")
     p.add_argument("--no-verify", action="store_true", help="跳过 verifier")
     p.add_argument("--no-judge", action="store_true", help="匹配只看位置，不调用模型判断是不是同一个缺陷")
@@ -1115,7 +1197,7 @@ def reverify_config(src: dict[str, Any], src_path: Path, samples: list[dict[str,
         verifier_concurrency=args.concurrency,
         verifier_max_turns=ReviewConfig().verifier_max_turns,
         plausible_hidden=True,
-        prompt_hash=prompt_hash(),
+        prompt_hash=prompt_hash(run_lenses(src["config"])),
         note=args.note,
     )
     return cfg
@@ -1204,6 +1286,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
                 "limit": args.limit,
                 "sample_ids": [s["id"] for s in samples],
                 "repeat": args.repeat,
+                "lenses": list(args.lens),
                 "model": args.model,
                 "effort": args.effort,
                 "verify": not args.no_verify,
@@ -1215,7 +1298,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
                 "judge": not args.no_judge,
                 "judge_effort": JUDGE_EFFORT,
                 "match_window": MATCH_WINDOW,
-                "prompt_hash": prompt_hash(),
+                "prompt_hash": prompt_hash(args.lens),
                 "plausible_hidden": True,
                 "note": args.note,
             }
@@ -1256,7 +1339,9 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         n = sum(len(sources[(s["id"], k)]["findings"]) for s, k in todo)
         cost = f"粗估费用 ${EST_COST_PER_CANDIDATE * n:.1f}（{n} 条候选，按每条约 ${EST_COST_PER_CANDIDATE} 估）"
     else:
-        cost = f"粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每次审查约 ${EST_COST_PER_SAMPLE} 估）"
+        n_lens = len(run_lenses(cfg))
+        cost = (f"粗估费用 ${EST_COST_PER_SAMPLE * n_lens * len(todo):.1f}"
+                f"（按每次审查每个视角约 ${EST_COST_PER_SAMPLE} 估，{n_lens} 个视角）")
     log(
         f"要{'复核' if sources else '跑'} {len(todo)} {unit}（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
         + f"），{cost}。会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}，"

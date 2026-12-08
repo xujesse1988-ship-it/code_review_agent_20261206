@@ -6,6 +6,7 @@ returned it (DeepSeek rejects a request whose history dropped ``reasoning_conten
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -58,6 +59,7 @@ class AgentSpec:
     max_tokens: int = 16_000
     strict_tools: bool = True
     nudge: str = ""
+    stop: threading.Event | None = None  # once set, the run ends before its next turn (Ctrl-C)
 
 
 def run_agent(llm: LLMClient, spec: AgentSpec, log: Logger | None = None, trace: Trace | None = None) -> AgentResult:
@@ -75,6 +77,9 @@ def run_agent(llm: LLMClient, spec: AgentSpec, log: Logger | None = None, trace:
                               tools=tools) if trace else None
 
     for turn in range(1, spec.max_turns + 1):
+        if spec.stop is not None and spec.stop.is_set():
+            result.status, result.error = "error", "已中断"
+            break
         result.turns = turn
         sent, t0 = datetime.now().astimezone(), time.monotonic()
         try:

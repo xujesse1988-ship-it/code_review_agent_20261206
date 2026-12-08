@@ -11,6 +11,7 @@ from review_agent.calllog import CallLog
 from review_agent.diff import DiffSpec
 from review_agent.llm import LLMError
 from review_agent.pipeline import ReviewConfig, run_review
+from review_agent.prompts import LENS_NAMES
 from review_agent.tools import SUBMIT_FINDINGS
 from test_agent_loop import FINDING, spec
 from test_pipeline import finding, responder
@@ -106,7 +107,7 @@ def test_review_tags_each_stage(repo: Path, tmp_path: Path):
     reviewer = [e for e in entries if e["stage"] == "reviewer"]
     verifier = [e for e in entries if e["stage"] == "verifier"]
     assert len(reviewer) + len(verifier) == len(entries)
-    assert {(e["lens"], e["run"]) for e in reviewer} == {("logic", 1)}
+    assert {(e["lens"], e["run"]) for e in reviewer} == {(lens, 1) for lens in LENS_NAMES}
     assert sorted((e["candidate"], e["where"]) for e in verifier) == [(0, "src/calc.ts:3"), (1, "src/calc.ts:10")]
     # each agent run is its own conversation, even when verifiers run in parallel
-    assert len({e["conversation"] for e in entries}) == 3
+    assert len({e["conversation"] for e in entries}) == len(LENS_NAMES) + 2

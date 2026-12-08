@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .models import StrictModel, SubmitFindings, Verdict
+from .models import StrictModel, SubmitDuplicates, SubmitFindings, Verdict
 from .repo import AccessDenied, GitError, RepoView
 
 MAX_OUTPUT_CHARS = 20_000
@@ -26,6 +26,7 @@ BLAME_MAX_LINES = 200
 
 SUBMIT_FINDINGS = "submit_findings"
 SUBMIT_VERDICT = "submit_verdict"
+SUBMIT_DUPLICATES = "submit_duplicates"
 
 
 # -- schema ---------------------------------------------------------------------------------------
@@ -218,6 +219,13 @@ SUBMIT_VERDICT_TOOL = Tool(
     SUBMIT_VERDICT,
     "提交对候选缺陷的判定。检验完成后必须调用一次。",
     Verdict,
+)
+
+
+SUBMIT_DUPLICATES_TOOL = Tool(
+    SUBMIT_DUPLICATES,
+    "提交哪些问题说的是同一个缺陷。必须调用一次；没有重复就提交空列表。",
+    SubmitDuplicates,
 )
 
 

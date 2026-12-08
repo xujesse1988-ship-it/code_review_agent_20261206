@@ -9,7 +9,8 @@ import pytest
 from conftest import FakeLLM, git, tool_turn
 from eval import run as er
 from review_agent.llm import LLMError
-from review_agent.prompts import REVIEWER_SYSTEM, VERIFIER_SYSTEM
+from review_agent.prompts import DEDUPE_SYSTEM, LENS_NAMES, REVIEWER_SYSTEM, VERIFIER_SYSTEM
+from test_pipeline import lens_of
 
 
 def _sample(sid: str, dataset: str, commit: str, bugs: list[dict], **extra) -> dict:
@@ -86,7 +87,9 @@ class Script:
 
 
 def run(data: Path, out: Path, repo: Path, script: Script, *extra: str) -> int:
-    return er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out), *extra],
+    """Runs with the logic lens alone unless ``extra`` names lenses: Script answers every lens alike."""
+    lens = () if "--lens" in extra else ("--lens", "logic")
+    return er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out), *lens, *extra],
                    llm=FakeLLM(script))
 
 
@@ -534,3 +537,58 @@ def test_a_dataset_dir_without_injected_runs_history_and_clean(data: Path, repo:
     assert er.main(["--dataset", str(data), "--repo", str(repo), "--split", "all", "--dry-run", "--out", str(out)]) == 0
     assert "history 1、clean 1" in capsys.readouterr().err
     assert er.main(["--dataset", str(data), "--repo", str(repo), "--datasets", "injected", "--dry-run"]) == er.EXIT_ERROR
+
+
+class LensScript(Script):
+    """Logic reports as Script does; on the buggy commit security also reports line 4 (the line-3 bug, seen as a
+    security problem), which the dedupe call merges into logic's line 3. The other lenses report nothing."""
+
+    def __call__(self, messages, tools):
+        system, user = messages[0]["content"], messages[1]["content"]
+        if system == REVIEWER_SYSTEM and messages[-1]["role"] != "user" and lens_of(messages) != "logic":
+            found = []
+            if lens_of(messages) == "security" and "i <= items.length" in user:
+                found = [{**finding(4, "越界读到相邻数据"), "category": "security"}]
+            return tool_turn(("submit_findings", {"findings": found}))
+        if system == DEDUPE_SYSTEM:
+            self.dedupe = user
+            return tool_turn(("submit_duplicates", {"duplicates": [{"ids": ["F1", "F2"], "reason": "同一个越界"}]}))
+        if system == er.JUDGE_SYSTEM and "位置：src/calc.ts:4\n" in user and "i <= items.length" in user:
+            return tool_turn(("submit_judgment", {"verdict": "same", "reason": "r"}))
+        return super().__call__(messages, tools)
+
+
+def test_all_lenses(data: Path, repo: Path, tmp_path: Path, capsys):
+    out = tmp_path / "results" / "r1.json"
+    script = LensScript()
+    assert er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out),
+                    "--ids", "history-aaa"], llm=FakeLLM(script)) == er.EXIT_OK
+    doc = json.loads(out.read_text())
+    assert doc["config"]["lenses"] == list(LENS_NAMES)
+    assert doc["config"]["prompt_hash"] == er.prompt_hash(LENS_NAMES) != er.prompt_hash()
+    (rec,) = doc["samples"]
+    assert [(x["lens"], x["status"], x["turns"], x["submitted"]) for x in rec["reviewer_lenses"]] == [
+        ("logic", "ok", 2, 3), ("security", "ok", 2, 1), ("concurrency", "ok", 2, 0), ("api_contract", "ok", 2, 0)]
+    assert {c["lens"] for c in rec["reviewer_calls"]} == set(LENS_NAMES)
+    assert [(f["line"], f["lens"], f["stage"]) for f in rec["findings"]] == [
+        (3, "logic", "reported"), (9, "logic", "refuted"), (13, "logic", "reported"), (4, "security", "duplicate")]
+    assert "[F2] src/calc.ts:4 · security 视角 · security" in script.dedupe
+
+    lenses = doc["metrics"]["lenses"]
+    assert list(lenses) == ["logic", "security", "concurrency", "api_contract"]
+    assert {k: lenses["logic"][k] for k in ("candidates", "reported", "refuted", "real", "unknown", "bugs_hit",
+                                            "bugs_only", "turns_median")} == {
+        "candidates": 3, "reported": 2, "refuted": 1, "real": 1, "unknown": 1, "bugs_hit": 1, "bugs_only": 0,
+        "turns_median": 2}
+    # security's finding was merged into logic's: it found fix1-1 too, so neither has it alone
+    assert (lenses["security"]["duplicate"], lenses["security"]["bugs_hit"], lenses["security"]["bugs_only"]) == (1, 1, 0)
+    assert lenses["concurrency"]["candidates"] == 0
+    report = capsys.readouterr().out
+    assert "视角 logic、security、concurrency、api_contract" in report
+    assert re.search(r"\n  security\s+1\s+0\s+0\s+0\s+1\s+—\s+1（0）", report)
+
+    # a later run with the logic lens alone lists the change in the comparison
+    doc["started"] = "2000-01-01T00:00:00+00:00"
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+    run(data, tmp_path / "results" / "r2.json", repo, Script(), "--ids", "history-aaa")
+    assert "lenses ['logic', 'security', 'concurrency', 'api_contract'] → ['logic']" in capsys.readouterr().out

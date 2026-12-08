@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from .agent_loop import AgentResult, AgentSpec, Logger, run_agent
 from .calllog import Trace
 from .llm import LLMClient
@@ -22,6 +24,7 @@ def verify(
     strict_tools: bool,
     log: Logger | None = None,
     trace: Trace | None = None,
+    stop: threading.Event | None = None,
 ) -> tuple[Verdict | None, AgentResult]:
     spec = AgentSpec(
         system=VERIFIER_SYSTEM,
@@ -33,6 +36,7 @@ def verify(
         effort=effort,
         max_tokens=max_tokens,
         strict_tools=strict_tools,
+        stop=stop,
         nudge=VERIFIER_NUDGE,
     )
     result = run_agent(llm, spec, log, trace)

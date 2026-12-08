@@ -47,6 +47,15 @@ class Verdict(StrictModel):
     evidence: str = Field(description="读过的文件和行号，以及判定理由")
 
 
+class DuplicateSet(StrictModel):
+    ids: list[str] = Field(description="说的是同一个缺陷的问题编号，例如 [\"F1\", \"F3\"]；至少两个，必须来自同一组")
+    reason: str = Field(description="一句话说明为什么是同一个缺陷")
+
+
+class SubmitDuplicates(StrictModel):
+    duplicates: list[DuplicateSet] = Field(description="重复的问题；没有重复就提交空列表")
+
+
 class Finding(BaseModel):
     """A finding in the final report."""
 
