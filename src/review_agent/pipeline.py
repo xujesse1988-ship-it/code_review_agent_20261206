@@ -1,6 +1,7 @@
 """The review pipeline: collect → prepare → review → check → verify → adjust and dedupe.
 
 Only the review and verify steps call the model; everything else is plain code.
+``verify_candidates`` runs the last two steps alone, on candidates from an earlier review.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ CONVENTION_FILES = ("CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md")
 CONVENTION_MAX_CHARS = 6_000
 DEDUPE_LINE_WINDOW = 2
 CHANGE_SLACK_LINES = 3
+SEVERITY_DOWNGRADE_NOTE = "行号不在改动附近，已从 important 调整为 pre_existing"
 
 
 class ReviewAborted(Exception):
@@ -39,6 +41,8 @@ class ReviewConfig:
     verifier_max_turns: int = 15
     verify: bool = True
     show_nits: bool = False
+    # plausible = the failure hinges on a fact the code cannot confirm; hidden unless asked for (precision first)
+    show_plausible: bool = False
     verifier_concurrency: int = 4
     strict_tools: bool = True
     max_diff_lines: int = 1_500
@@ -70,6 +74,9 @@ class ReviewResult:
     redactions: int
     findings: list[Finding] = field(default_factory=list)
     hidden_nits: int = 0
+    hidden_plausible: list[Finding] = field(default_factory=list)
+    # every finding that went on to verification, in the reviewer's order; the same objects as above
+    candidates: list[Finding] = field(default_factory=list)
     dropped: list[Dropped] = field(default_factory=list)
     incomplete: list[Incomplete] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
@@ -87,19 +94,17 @@ class ReviewResult:
         return sum(f.deletions for f in self.files)
 
 
-def run_review(
-    root: Path,
-    spec: DiffSpec,
-    llm: LLMClient,
-    config: ReviewConfig,
-    log: Logger | None = None,
-    tool_log: Logger | None = None,
-) -> ReviewResult:
-    """Run one review. ``log`` gets stage progress; ``tool_log`` gets every reviewer tool call."""
-    log = log or (lambda _msg: None)
-    started = time.monotonic()
+@dataclass
+class _Prepared:
+    result: ReviewResult
+    context: str
+    read_tools: list
+    by_path: dict[str, FileDiff]
+    view: RepoView
 
-    # 1. collect and prepare
+
+def _prepare(root: Path, spec: DiffSpec, llm: LLMClient, config: ReviewConfig, log: Logger) -> _Prepared:
+    """Step 1: collect the diff and build what the model sees. Raises ReviewAborted."""
     try:
         raw = get_diff(root, spec)
     except (GitError, AccessDenied) as exc:
@@ -125,9 +130,6 @@ def run_review(
     diff_text, n_diff = redact_secrets(render_for_model(kept))
     commit_message, n_msg = redact_secrets(raw.commit_message)
     conventions, n_conv = redact_secrets(_load_conventions(view))
-    context = build_context(diff_text, commit_message, conventions)
-    read_tools = build_read_tools(view)
-
     result = ReviewResult(
         description=raw.description,
         snapshot=raw.snapshot,
@@ -137,13 +139,35 @@ def run_review(
         redactions=n_diff + n_msg + n_conv,
     )
     log(f"审查范围：{raw.description}，{len(kept)} 个文件，+{result.additions}/-{result.deletions} 行")
+    return _Prepared(
+        result=result,
+        context=build_context(diff_text, commit_message, conventions),
+        read_tools=build_read_tools(view),
+        by_path={f.path: f for f in kept if f.status != "deleted"},
+        view=view,
+    )
+
+
+def run_review(
+    root: Path,
+    spec: DiffSpec,
+    llm: LLMClient,
+    config: ReviewConfig,
+    log: Logger | None = None,
+    tool_log: Logger | None = None,
+) -> ReviewResult:
+    """Run one review. ``log`` gets stage progress; ``tool_log`` gets every reviewer tool call."""
+    log = log or (lambda _msg: None)
+    started = time.monotonic()
+    p = _prepare(root, spec, llm, config, log)
+    result = p.result
 
     # 2. review
     log(f"审查中（{config.lens} 视角）…")
     drafts, rres = review(
         llm,
-        read_tools,
-        context,
+        p.read_tools,
+        p.context,
         lens=config.lens,
         effort=config.effort,
         max_turns=config.reviewer_max_turns,
@@ -159,14 +183,13 @@ def run_review(
     log(f"候选问题 {len(drafts)} 条（{rres.turns} 轮，{rres.tool_calls} 次工具调用）")
 
     # 3. code checks before spending verifier calls
-    by_path = {f.path: f for f in kept if f.status != "deleted"}
     candidates: list[Finding] = []
     for i, draft in enumerate(drafts):
         finding = Finding.from_draft(draft, config.lens)
         if i >= MAX_FINDINGS_PER_LENS:
             result.dropped.append(Dropped(finding, f"超过每个视角 {MAX_FINDINGS_PER_LENS} 条的上限"))
             continue
-        reason = _location_problem(finding, by_path, view)
+        reason = _location_problem(finding, p.by_path, p.view)
         if reason:
             result.dropped.append(Dropped(finding, reason))
             continue
@@ -175,16 +198,50 @@ def run_review(
             continue
         candidates.append(finding)
 
-    # 4. verify
-    if config.verify and candidates:
-        _verify_all(llm, read_tools, context, candidates, config, result, log)
+    _finish(llm, p, candidates, config, log)
+    result.elapsed = time.monotonic() - started
+    return result
 
-    # 5. adjust severity, dedupe, sort
+
+def verify_candidates(
+    root: Path,
+    spec: DiffSpec,
+    llm: LLMClient,
+    config: ReviewConfig,
+    drafts: list[FindingDraft],
+    log: Logger | None = None,
+) -> ReviewResult:
+    """Verify, adjust and dedupe the given candidates, without running the reviewer.
+
+    For comparing verifier prompts on the same candidates (eval --reverify). ``drafts`` are what
+    an earlier review of the same ``spec`` passed on to verification; ``result.candidates`` keeps
+    their order. Raises ReviewAborted when a candidate's location no longer fits the diff.
+    """
+    log = log or (lambda _msg: None)
+    started = time.monotonic()
+    p = _prepare(root, spec, llm, config, log)
+    candidates = [Finding.from_draft(d, config.lens) for d in drafts]
+    for f in candidates:
+        reason = _location_problem(f, p.by_path, p.view)
+        if reason:
+            raise ReviewAborted(f"{f.file}:{f.line} 不是这次 diff 里的有效位置：{reason}")
+    _finish(llm, p, candidates, config, log)
+    p.result.elapsed = time.monotonic() - started
+    return p.result
+
+
+def _finish(llm: LLMClient, p: _Prepared, candidates: list[Finding], config: ReviewConfig, log: Logger) -> None:
+    """Steps 4 and 5: verify, then adjust severity, hide plausible findings, dedupe and sort."""
+    result = p.result
+    result.candidates = candidates
+    if config.verify and candidates:
+        _verify_all(llm, p.read_tools, p.context, candidates, config, result, log)
+
     survivors = [f for f in candidates if f.verdict != "refuted"]
     for f in survivors:
-        if f.severity == "important" and not by_path[f.file].near_change(f.line, CHANGE_SLACK_LINES):
+        if f.severity == "important" and not p.by_path[f.file].near_change(f.line, CHANGE_SLACK_LINES):
             f.severity = "pre_existing"
-            f.note = _join(f.note, "行号不在改动附近，已从 important 调整为 pre_existing")
+            f.note = _join(f.note, SEVERITY_DOWNGRADE_NOTE)
     final: list[Finding] = []
     for f in sorted(survivors, key=Finding.sort_key):
         dup = next(
@@ -195,9 +252,8 @@ def run_review(
             result.dropped.append(Dropped(f, f"与 {dup.file}:{dup.line} 重复"))
         else:
             final.append(f)
-    result.findings = final
-    result.elapsed = time.monotonic() - started
-    return result
+    result.findings = [f for f in final if f.verdict != "plausible" or config.show_plausible]
+    result.hidden_plausible = [f for f in final if f.verdict == "plausible" and not config.show_plausible]
 
 
 def _verify_all(

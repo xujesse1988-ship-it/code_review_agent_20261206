@@ -42,7 +42,7 @@ class SubmitFindings(StrictModel):
 
 class Verdict(StrictModel):
     verdict: VerdictKind = Field(
-        description="confirmed=触发路径完整走通；plausible=依赖无法从代码确认的外部条件；refuted=不成立"
+        description="confirmed=触发路径完整走通，每一步都有代码依据；plausible=路径成立，但失败会不会发生取决于仓库里找不到依据的事实；refuted=不成立"
     )
     evidence: str = Field(description="读过的文件和行号，以及判定理由")
 

@@ -99,8 +99,9 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
 
     h = m["history"]
     assert (h["bugs"], h["hit"], h["hit_candidates"]) == (2, 1, 2)  # fix1-2 only found by a refuted finding
-    assert h["findings"] == {"reported": 2, "real": 1, "false": 0, "unknown": 1, "refuted": 1, "refuted_hit": 1,
-                             "per_sample": 2.0}
+    assert h["findings"] == {"reported": 2, "real": 1, "false": 0, "unknown": 1, "refuted": 1, "refuted_real": 1,
+                             "plausible": 0, "plausible_real": 0, "per_sample": 2.0}
+    assert [f["stage"] for f in doc["samples"][0]["findings"]] == ["reported", "refuted", "reported"]  # reviewer order
     assert (h["precision_low"], h["precision_high"]) == (0.5, 1.0)
     assert m["injected"]["by_operator"] == {"off_by_one": {"bugs": 1, "hit": 1, "hit_candidates": 1}}
     assert m["clean"]["findings"]["unknown"] == 1 and m["clean"]["recall"] is None
@@ -142,6 +143,18 @@ def test_score_uses_labels_and_corrected_judgments(data: Path, repo: Path, tmp_p
     assert m["datasets"]["clean"]["findings"]["false"] == 1
     assert m["findings"]["unknown"] == 1  # injected line 13 is still waiting
     assert "待人工判定（1 条）" in capsys.readouterr().out
+
+    # a person's label decides whether a refuted candidate was a real problem: gold hit or not
+    doc = json.loads(out.read_text())
+    refuted = next(f for f in hist["findings"] if f["line"] == 9)
+    assert refuted["stage"] == "refuted"
+    next(f for f in doc["samples"][0]["findings"] if f["line"] == 9)["label"] = "false"
+    doc["samples"][1]["findings"][0].update(stage="refuted", label="real")
+    out.write_text(json.dumps(doc, ensure_ascii=False))
+    assert er.main(["--score", str(out)]) == er.EXIT_OK
+    d = json.loads(out.read_text())["metrics"]["datasets"]
+    assert (d["history"]["findings"]["refuted_real"], d["clean"]["findings"]["refuted_real"]) == (0, 1)
+    assert "驳回 3 条，其中真问题 1 条（被误杀）" in capsys.readouterr().out  # injected 9 is refuted too
 
     doc = json.loads(out.read_text())
     doc["samples"][1]["findings"][0]["label"] = "maybe"
@@ -338,3 +351,70 @@ def test_resume_with_repeat_reruns_only_unfinished_runs(data: Path, repo: Path, 
         ("injected-ccc", 1), ("injected-ccc", 2)]
     assert all(r["status"] == "ok" for r in doc["samples"])
     assert er.main(["--repo", str(repo), "--dataset", str(data), "--repeat", "0"]) == er.EXIT_ERROR
+
+
+class Reverifier(Script):
+    """A new verifier: lets line 9 through, calls line 13 plausible. Nothing else may be asked."""
+
+    VERDICTS = {3: "confirmed", 9: "confirmed", 13: "plausible", 17: "refuted"}
+
+    def __init__(self):
+        super().__init__()
+        self.seen: list[dict] = []
+
+    def __call__(self, messages, tools):
+        assert messages[0]["content"] == VERIFIER_SYSTEM, "only the verifier may run"
+        cand = json.loads(messages[1]["content"].rsplit("<candidate>\n", 1)[1].split("\n</candidate>", 1)[0])
+        self.seen.append(cand)
+        return tool_turn(("submit_verdict", {"verdict": self.VERDICTS[cand["line"]], "evidence": "新依据"}))
+
+
+def test_reverify_reuses_candidates_matches_and_labels(data: Path, repo: Path, tmp_path: Path, capsys):
+    results = tmp_path / "results"
+    src = results / "src.json"
+    run(data, src, repo, Script())
+    doc = json.loads(src.read_text())
+    hist = doc["samples"][0]
+    line13 = next(i for i, f in enumerate(hist["findings"]) if f["line"] == 13)
+    hist["findings"][line13]["label"] = "false"
+    # the pipeline had downgraded this one; the verifier must see what the reviewer submitted
+    hist["findings"][line13].update(severity="pre_existing", note="行号不在改动附近，已从 important 调整为 pre_existing")
+    for record in doc["samples"]:  # results from before 12-08 have no reviewer fields
+        for key in ("reviewer_turns", "reviewer_tool_calls", "reviewer_status"):
+            del record[key]
+    src.write_text(json.dumps(doc, ensure_ascii=False))
+    (data / "clean.jsonl").write_text("")  # clean-bbb has since left the dataset
+    capsys.readouterr()
+
+    out = results / "again.json"
+    script = Reverifier()
+    assert er.main(["--reverify", str(src), "--out", str(out)], llm=FakeLLM(script)) == er.EXIT_OK
+    assert {c["severity"] for c in script.seen} == {"important"}
+    assert sorted(c["line"] for c in script.seen) == [3, 3, 9, 9, 13, 13]  # history and injected: 3, 9, 13
+
+    new, old = json.loads(out.read_text()), json.loads(src.read_text())
+    assert new["config"]["reverify_of"] == str(src.resolve())
+    assert [r["id"] for r in new["samples"]] == ["history-aaa", "injected-ccc"]
+    h_new, h_old = new["samples"][0], old["samples"][0]
+    assert h_new["judgments"] == h_old["judgments"]
+    assert [f["stage"] for f in h_new["findings"]] == ["reported", "reported", "plausible"]
+    assert h_new["findings"][line13]["label"] == "false" and h_new["findings"][line13]["evidence"] == "新依据"
+    m = new["metrics"]["datasets"]["history"]
+    assert (m["hit"], m["findings"]["plausible"], m["findings"]["refuted"]) == (2, 1, 0)
+
+    captured = capsys.readouterr()
+    report = captured.out
+    assert "跳过已经不在数据集里的样本：clean-bbb" in captured.err
+    assert "6 条候选" in captured.err
+    assert "history-aaa：完成，报告 2 条，命中 2/2 个 bug，复核 3 条候选" in captured.err
+    assert "只重跑了 verifier" in report
+    assert "判为 plausible、没有展示 2 条，其中真问题 0 条" in report
+    assert "src.json，共同完成的样本 2 个" in report
+    assert "history 召回 1/2  50% → 2/2 100%" in report
+    # history 13 (labelled false) is now hidden as plausible; injected 9, let through, waits for a label
+    assert "精度 50%–75% → 75%–100%；误报 1 → 0 条" in report
+    assert "新命中：history-aaa/fix1-2" in report
+    assert "injected-ccc findings[1] src/calc.ts:9" in report
+
+    assert er.main(["--score", str(out)]) == er.EXIT_OK
+    assert "src.json，共同完成的样本 2 个" in capsys.readouterr().out

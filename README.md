@@ -17,6 +17,7 @@ uv run review --commit a1b2c3d      # 单个提交
 uv run review --repo ../other-repo  # 审查别的仓库
 uv run review --json                # 输出 JSON
 uv run review -v                    # 显示工具调用、被丢弃的候选和验证依据
+uv run review --show-plausible      # 同时展示 verifier 判为“可能成立”的问题（默认不展示）
 ```
 
 退出码：0 = 没有 important 问题；1 = 有 important 问题；2 = 审查没能完成。
@@ -59,12 +60,15 @@ uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --no-ve
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --ids history-0daf0ba --repeat 3      # 同一个样本审查 3 次，看结果稳不稳
 uv run python -m eval.run --resume eval/results/<文件>.json   # 中断或有样本失败时继续
 uv run python -m eval.run --score eval/results/<文件>.json    # 人工判定后重新算分（不调用 API）
+uv run python -m eval.run --reverify eval/results/<文件>.json # 改了 verifier 后，只重跑 verifier 复核同一批候选
 ```
 
 - 每个样本按 `review --commit <提交> --paths <文件>` 审查：history 和 clean 在 `--repo` 里，injected 在 `eval/workspace/smash_mate` 里。评测时 `git_show` 只能看被审查的提交及更早的提交，看不到后来的修复。
 - 一条问题和标准答案在同一文件、行号相差不超过 5 行时，再调一次 `low` 强度的模型判断两者是不是同一个缺陷。被 verifier 驳回的问题也参与匹配，所以报告里同时有“最终报告”和“reviewer 候选”两个召回。
 - 同一个样本每次审查的结果可能不同。`--repeat N` 让每个样本审查 N 次（费用也是 N 倍），召回和精度按所有次数合计，报告里另列每个 bug 在 N 次里命中了几次。比较两版 prompt 时，用命中率比，不要只看一次的结果。
 - 结果写到 `eval/results/<时间戳>.json`，每跑完一个样本就保存一次，报告末尾和上一次同划分的结果比较。
+- 改 verifier 时用 `--reverify`：不重跑 reviewer，用当前的 verifier 复核原结果里的候选，沿用原来的匹配判定和人工判定，报告和原结果比较。这样比较的是同一批候选，不受 reviewer 每次结果不同的影响，也只花 verifier 的费用。只有原来被驳回、这次放行的候选需要补判定。
+- verifier 判为 plausible 的问题默认不进报告（`review` 加 `--show-plausible` 才展示）。eval 把它们记为 `stage: "plausible"`，不计入精度。报告里单独列出被驳回和判为 plausible 的候选中有几条是真问题（命中标准答案，或人工判为真），也就是被 verifier 挡掉的真问题。
 - 精度要人工判定：没命中标准答案的问题（clean 集上的全部问题）在报告末尾列出，在结果文件里给它们填 `"label": "real"` 或 `"false"`，再用 `--score` 重新算分；判定前精度显示为一个范围。模型判断错了，就直接改对应 judgment 的 `verdict`。
 
 ## smash_mate 测试库（eval 用）

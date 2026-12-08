@@ -8,7 +8,8 @@ import pytest
 from conftest import FakeLLM, git, tool_turn
 from review_agent.diff import DiffSpec
 from review_agent.llm import LLMError
-from review_agent.pipeline import ReviewAborted, ReviewConfig, run_review
+from review_agent.models import FindingDraft
+from review_agent.pipeline import ReviewAborted, ReviewConfig, run_review, verify_candidates
 from review_agent.prompts import REVIEWER_SYSTEM
 
 HEAD = DiffSpec("commit", commit="HEAD")
@@ -170,3 +171,28 @@ def test_secrets_redacted_and_conventions_included(repo: Path):
     assert "[REDACTED]" in sent
     assert result.redactions == 1
     assert "<repo_conventions>\n## CLAUDE.md\n所有金额以分为单位存储。" in reviewer_calls(llm)[0]["messages"][1]["content"]
+
+
+def test_candidates_keep_reviewer_order_and_plausible_is_hidden(repo: Path):
+    llm = FakeLLM(responder([finding(10), finding(3), finding(14)], verdicts={10: "refuted", 14: "plausible"}))
+    result = run_review(repo, HEAD, llm, ReviewConfig())
+    assert [f.line for f in result.candidates] == [10, 3, 14]
+    assert [f.line for f in result.findings] == [3]
+    assert [(f.line, f.verdict) for f in result.hidden_plausible] == [(14, "plausible")]
+    assert all(any(f is c for c in result.candidates) for f in result.findings + result.hidden_plausible)
+
+    shown = run_review(repo, HEAD, FakeLLM(responder([finding(3), finding(14)], verdicts={14: "plausible"})),
+                       ReviewConfig(show_plausible=True))
+    assert [f.line for f in shown.findings] == [3, 14] and shown.hidden_plausible == []
+
+
+def test_verify_candidates_runs_only_the_verifier(repo: Path):
+    llm = FakeLLM(responder([], verdicts={10: "refuted"}))
+    drafts = [FindingDraft(**finding(10)), FindingDraft(**finding(3))]
+    result = verify_candidates(repo, HEAD, llm, ReviewConfig(), drafts)
+    assert not reviewer_calls(llm) and len(verifier_calls(llm)) == 2
+    assert [(f.line, f.verdict) for f in result.candidates] == [(10, "refuted"), (3, "confirmed")]
+    assert [f.line for f in result.findings] == [3]
+
+    with pytest.raises(ReviewAborted, match="不是这次 diff 里的有效位置"):
+        verify_candidates(repo, HEAD, llm, ReviewConfig(), [FindingDraft(**finding(4, file="src/use.ts"))])

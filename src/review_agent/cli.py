@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".", help="仓库路径，默认当前目录")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.add_argument("--show-nits", action="store_true", help="同时展示 nit")
+    p.add_argument("--show-plausible", action="store_true",
+                   help="同时展示 verifier 判为“可能成立”的问题（成立与否取决于代码里确认不了的条件）")
     p.add_argument("--no-verify", action="store_true", help="跳过 verifier（用于对比 verifier 的效果）")
     p.add_argument("--model", default=os.environ.get("REVIEW_MODEL", DEFAULT_MODEL), help=f"模型，默认 {DEFAULT_MODEL}")
     p.add_argument("--effort", default="high", help="原样传给 reasoning_effort，默认 high")
@@ -121,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         effort=args.effort,
         verify=not args.no_verify,
         show_nits=args.show_nits,
+        show_plausible=args.show_plausible,
         verifier_concurrency=args.concurrency,
         strict_tools=not args.no_strict,
         max_diff_lines=args.max_diff_lines,

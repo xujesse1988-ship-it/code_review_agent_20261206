@@ -51,12 +51,24 @@ def test_json_output(repo: Path, use_fake, capsys):
     data = json.loads(capsys.readouterr().out)
     assert code == 1
     assert data["complete"] is True
-    assert [(f["line"], f["severity"], f["verdict"]) for f in data["findings"]] == [
-        (3, "important", "confirmed"),
-        (14, "pre_existing", "plausible"),
-    ]
+    assert [(f["line"], f["severity"], f["verdict"]) for f in data["findings"]] == [(3, "important", "confirmed")]
+    # plausible findings are kept out of the report (and the exit code) unless asked for
+    assert [(f["line"], f["severity"], f["verdict"]) for f in data["hidden_plausible"]] == [
+        (14, "pre_existing", "plausible")]
     assert data["scope"]["files"] == ["src/calc.ts"]
     assert data["usage"]["requests"] == 4
+
+
+def test_plausible_hidden_unless_asked(repo: Path, use_fake, capsys):
+    use_fake(responder([finding(3, summary="循环越界")], verdicts={3: "plausible"}))
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q"]) == 0
+    out = capsys.readouterr().out
+    assert "未发现问题。" in out and "另有 1 条“可能成立”的问题未展示" in out and "--show-plausible" in out
+
+    use_fake(responder([finding(3, summary="循环越界")], verdicts={3: "plausible"}))
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--show-plausible"]) == 1
+    out = capsys.readouterr().out
+    assert "[important] src/calc.ts:3  循环越界   (可能成立)" in out and "未展示" not in out
 
 
 def test_incomplete_review_exits_2(repo: Path, use_fake, capsys):

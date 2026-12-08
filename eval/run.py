@@ -24,6 +24,16 @@ One review of the same sample can differ from the next, so ``--repeat N`` review
 times. Each review is its own record (``run`` 1..N); recall and precision pool all of them, which
 makes recall the mean hit rate, and the report adds how often each bug was hit.
 
+``--reverify RESULT`` re-runs only the verifier on the candidates an earlier run's reviewer
+produced, so two verifier prompts are compared on the same candidates, free of the reviewer's
+run-to-run variation. Matches and labels carry over; only candidates the old verifier refuted
+and the new one lets through need labelling.
+
+Each record lists every candidate that went to the verifier, with its ``stage``: ``reported``
+(in the final report), ``plausible`` (verifier said plausible; hidden by default since
+2026-12-08), ``refuted`` or ``duplicate``. Results written before then hold only ``reported``
+and ``refuted`` ones, and their ``reported`` include plausible findings, which were shown then.
+
 Results go to ``eval/results/<timestamp>.json``. The file is rewritten after every sample, so
 ``--resume`` can finish an interrupted run (it reruns the reviews that did not finish). The
 report is compared with the latest earlier result of the same split, over the samples both have.
@@ -34,6 +44,7 @@ Every run costs real API money and sends the samples' code to the DeepSeek API.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -54,8 +65,10 @@ from review_agent.agent_loop import AgentSpec, run_agent
 from review_agent.cli import API_KEY_VAR, read_env_file_value
 from review_agent.diff import DiffSpec
 from review_agent.llm import DEFAULT_MODEL, DeepSeekClient, LLMClient, LLMError, Usage
-from review_agent.models import StrictModel, SubmitFindings, Verdict
-from review_agent.pipeline import ReviewAborted, ReviewConfig, run_review
+from review_agent.models import FindingDraft, StrictModel, SubmitFindings, Verdict
+from review_agent.pipeline import (
+    SEVERITY_DOWNGRADE_NOTE, ReviewAborted, ReviewConfig, ReviewResult, run_review, verify_candidates,
+)
 from review_agent.prompts import LENSES, REVIEWER_SYSTEM, VERIFIER_SYSTEM
 from review_agent.repo import GitError, repo_root, resolve_commit
 from review_agent.tools import Tool, ToolRegistry, strict_schema
@@ -78,6 +91,11 @@ JUDGMENT_NAMES = {"same": "同一缺陷", "different": "不是同一个", "locat
 
 # Rough cost of one review, for --dry-run: the 2026-12-07 runs averaged $0.16 (max $0.37).
 EST_COST_PER_SAMPLE = 0.2
+# Rough cost of verifying one candidate: about half the requests of those runs went to ~15 verifiers.
+EST_COST_PER_CANDIDATE = 0.05
+STAGES = ("reported", "plausible", "refuted", "duplicate")
+# config keys that results written before the key existed had implicitly
+CONFIG_DEFAULTS = {"repeat": 1, "plausible_hidden": False}
 
 Log = Callable[[str], None]
 
@@ -260,6 +278,24 @@ def review_config(cfg: dict[str, Any]) -> ReviewConfig:
     )
 
 
+def candidate_stages(result: ReviewResult) -> list[tuple[Any, str]]:
+    """Each candidate the verifier saw, in the reviewer's order, with where it ended up."""
+    reported = {id(f) for f in result.findings}
+    plausible = {id(f) for f in result.hidden_plausible}
+    out = []
+    for f in result.candidates:
+        if id(f) in reported:
+            stage = "reported"
+        elif id(f) in plausible:
+            stage = "plausible"
+        elif f.verdict == "refuted":
+            stage = "refuted"
+        else:
+            stage = "duplicate"
+        out.append((f, stage))
+    return out
+
+
 def run_key(record: dict[str, Any]) -> tuple[str, int]:
     """(sample id, run number). Results written before --repeat existed have one run per sample."""
     return record["id"], record.get("run", 1)
@@ -321,12 +357,7 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
             f"{i.stage} {i.status} {i.error}".strip() for i in result.incomplete if i.stage.startswith("reviewer")
         )
     record["verifier_incomplete"] = sum(1 for i in result.incomplete if i.stage == "verifier")
-    findings = [{**f.model_dump(), "stage": "reported", "label": None} for f in result.findings]
-    findings += [
-        {**d.finding.model_dump(), "stage": "refuted", "label": None}
-        for d in result.dropped
-        if d.finding.verdict == "refuted"
-    ]
+    findings = [{**f.model_dump(), "stage": stage, "label": None} for f, stage in candidate_stages(result)]
     record["findings"] = findings
 
     judge_usage = Usage()
@@ -344,6 +375,42 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
                 verdict, reason = "location_only", "没有调用模型判断，只按位置匹配"
             record["judgments"].append({"finding": i, "bug": bug["id"], "verdict": verdict, "reason": reason})
     record["judge_usage"] = usage_dict(judge_usage)
+    record["elapsed"] = round(time.monotonic() - started, 1)
+    return record
+
+
+def as_draft(finding: dict[str, Any]) -> FindingDraft:
+    """The candidate as the reviewer submitted it, undoing the pipeline's severity downgrade."""
+    fields = {k: finding[k] for k in FindingDraft.model_fields}
+    if finding["severity"] == "pre_existing" and SEVERITY_DOWNGRADE_NOTE in finding.get("note", ""):
+        fields["severity"] = "important"
+    return FindingDraft(**fields)
+
+
+def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str, Any],
+                    log: Log | None = None) -> dict[str, Any]:
+    """Verify an earlier record's candidates again, keeping its matches and labels. Never raises.
+
+    The findings keep their order, so judgments (which point at findings by index) and labels stay
+    valid; each finding's verdict, evidence, note, severity and stage are replaced.
+    """
+    started = time.monotonic()
+    record = copy.deepcopy(src)
+    record.update(status="ok", error="", verifier_incomplete=0, judge_usage=usage_dict(Usage()))
+    try:
+        result = verify_candidates(
+            root, DiffSpec("commit", commit=src["commit"], paths=src["paths"]), llm, review_config(cfg),
+            [as_draft(f) for f in src["findings"]], log=log,
+        )
+    except Exception as exc:  # one broken sample must not end a paid run
+        error = str(exc) if isinstance(exc, ReviewAborted) else f"{type(exc).__name__}: {exc}"
+        record.update(status="error", error=error, usage=usage_dict(Usage()),
+                      elapsed=round(time.monotonic() - started, 1))
+        return record
+    for f, (cand, stage) in zip(record["findings"], candidate_stages(result)):
+        f.update(cand.model_dump(include={"severity", "verdict", "evidence", "note"}), stage=stage)
+    record["verifier_incomplete"] = sum(1 for i in result.incomplete if i.stage == "verifier")
+    record["usage"] = usage_dict(result.usage)
     record["elapsed"] = round(time.monotonic() - started, 1)
     return record
 
@@ -443,15 +510,13 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
                         c["hit"] += reported
                         c["hit_candidates"] += candidate
             for i, f in enumerate(r["findings"]):
-                t = truth(r, i)
                 if f["stage"] == "reported":
                     f_count["reported"] += 1
-                    f_count[t] += 1
-                else:
-                    f_count["refuted"] += 1
-                    f_count["refuted_hit"] += any(
-                        j["finding"] == i and j["verdict"] in HITS for j in r["judgments"]
-                    )
+                    f_count[truth(r, i)] += 1
+                elif f["stage"] in ("refuted", "plausible"):
+                    # a real problem kept out of the report: it hit the gold answer or a person labelled it real
+                    f_count[f["stage"]] += 1
+                    f_count[f"{f['stage']}_real"] += truth(r, i) == "real"
             judge_verdicts.update(j["verdict"] for j in r["judgments"])
             _add_usage(review_usage, r["usage"])
             _add_usage(judge_usage, r["judge_usage"])
@@ -473,7 +538,9 @@ def score(records: list[dict[str, Any]], model: str) -> dict[str, Any]:
                 "false": f_count["false"],
                 "unknown": f_count["unknown"],
                 "refuted": f_count["refuted"],
-                "refuted_hit": f_count["refuted_hit"],
+                "refuted_real": f_count["refuted_real"],
+                "plausible": f_count["plausible"],
+                "plausible_real": f_count["plausible_real"],
                 "per_sample": round(reported / len(recs), 2),
             },
             "precision_low": _ratio(f_count["real"], reported),
@@ -556,6 +623,9 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
         + f"）{times}，模型 {cfg['model']}，effort {cfg['effort']}，verifier {'开' if cfg['verify'] else '关'}，"
         f"匹配{'用模型判断' if cfg['judge'] else '只看位置'}"
     ]
+    if cfg.get("reverify_of"):
+        lines.append(f"只重跑了 verifier：复核 {_display(Path(cfg['reverify_of']))} 里 reviewer 给出的候选，"
+                     "reviewer 的轮数和匹配判定沿用原结果，用量只含 verifier")
     if cfg.get("note"):
         lines.append(f"备注：{cfg['note']}")
     unit = "次审查" if repeat > 1 else "个样本"
@@ -564,7 +634,7 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
         lines.append(f"有 {len(failed)} {unit}没有完成，下面的数字按没命中计。用 --resume 重跑：")
         lines.extend(f"  {run_name(r, repeat)}（{r['status']}）：{r['error'][:200]}" for r in failed)
     have = {run_key(r) for r in records}
-    missing = [(i, k) for i in cfg["sample_ids"] for k in range(1, repeat + 1) if (i, k) not in have]
+    missing = [key for key in expected_runs(cfg) if key not in have]
     if missing:
         lines.append(f"还有 {len(missing)} {unit}没有跑。用 --resume 继续。")
 
@@ -590,12 +660,14 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
             f"  {name:<10}{df['reported']} 条（每个样本 {df['per_sample']}）：真 {df['real']}、误报 {df['false']}、"
             f"待判定 {df['unknown']}"
         )
-    refuted = sum(d["findings"]["refuted"] for d in metrics["datasets"].values())
-    refuted_hit = sum(d["findings"]["refuted_hit"] for d in metrics["datasets"].values())
+    total = lambda k: sum(d["findings"].get(k, 0) for d in metrics["datasets"].values())  # noqa: E731
     unverified = sum(d["verifier_incomplete"] for d in metrics["datasets"].values())
     if cfg["verify"]:
+        hidden = (f"；判为 plausible、没有展示 {total('plausible')} 条，其中真问题 {total('plausible_real')} 条"
+                  if cfg.get("plausible_hidden") else "")
         extra = f"；另有 {unverified} 条验证未完成，按未验证保留" if unverified else ""
-        lines.append(f"verifier：驳回 {refuted} 条，其中 {refuted_hit} 条命中了标准答案（被误杀）{extra}")
+        lines.append(f"verifier：驳回 {total('refuted')} 条，其中真问题 {total('refuted_real')} 条（被误杀）"
+                     f"{hidden}{extra}")
     j = metrics["judgments"]
     if j:
         lines.append("匹配判定：" + "，".join(f"{JUDGMENT_NAMES.get(k, k)} {v}" for k, v in sorted(j.items())))
@@ -640,6 +712,11 @@ def render_report(doc: dict[str, Any], metrics: dict[str, Any], comparison: list
     return "\n".join(lines) + "\n"
 
 
+def _precision(m: dict[str, Any]) -> str:
+    lo, hi = m["precision_low"], m["precision_high"]
+    return _pct(lo) if lo == hi else f"{_pct(lo)}–{_pct(hi)}"
+
+
 def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[str]:
     """Changes against an earlier result, over the samples that finished in both.
 
@@ -663,10 +740,10 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
     finished = lambda d: f"{sum(1 for r in in_both(d) if r['status'] == 'ok')}/{len(in_both(d))}"  # noqa: E731
     if finished(prev) != finished(doc):
         lines.append(f"  完成 {finished(prev)} → {finished(doc)}")
-    setting = lambda d, k: d["config"].get(k, 1 if k == "repeat" else None)  # noqa: E731
+    setting = lambda d, k: d["config"].get(k, CONFIG_DEFAULTS.get(k))  # noqa: E731
     changed = [
         f"{k} {setting(prev, k)} → {setting(doc, k)}"
-        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat")
+        for k in ("model", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden")
         if setting(prev, k) != setting(doc, k)
     ]
     if changed:
@@ -681,6 +758,9 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
         if d["bugs"]:
             lines.append(f"  {name} 召回 {_recall(o['hit'], o['bugs']).strip()} → {_recall(d['hit'], d['bugs']).strip()}")
         lines.append(f"  {name} 每个样本报告 {o['findings']['per_sample']} → {d['findings']['per_sample']} 条")
+    if m_now["findings"].get("reported") or m_old["findings"].get("reported"):
+        lines.append(f"  精度 {_precision(m_old)} → {_precision(m_now)}；误报 "
+                     f"{m_old['findings'].get('false', 0)} → {m_now['findings'].get('false', 0)} 条")
     gained, lost, rates = [], [], []
     for sid in common:
         now_hits, old_hits = hit_counts(cur[sid]), hit_counts(old[sid])
@@ -794,6 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  python -m eval.run --repo ../smash_mate --ids history-0daf0ba --repeat 3   # 看同一个样本几次结果是否一致\n"
             "  python -m eval.run --resume eval/results/<文件>.json                 # 继续没跑完的一次\n"
             "  python -m eval.run --score eval/results/<文件>.json                  # 人工判定后重新算分\n"
+            "  python -m eval.run --reverify eval/results/<文件>.json               # 改了 verifier：只重跑 verifier 复核同一批候选\n"
         ),
     )
     p.add_argument("--repo", type=Path, help="smash_mate 仓库（history 和 clean 样本在这里审查）")
@@ -816,8 +897,55 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="只列出要跑的样本和粗估费用，不调用 API")
     p.add_argument("--resume", type=Path, metavar="RESULT", help="继续一次没跑完的运行，沿用它的配置")
     p.add_argument("--score", type=Path, metavar="RESULT", help="不调用 API，按结果文件里的人工判定重新算分")
+    p.add_argument("--reverify", type=Path, metavar="RESULT",
+                   help="不重跑 reviewer，用当前的 verifier 复核这个结果文件里的候选（沿用它的样本、模型和匹配结果）")
     p.add_argument("-v", "--verbose", action="store_true", help="显示每个样本的审查进度和 reviewer 的工具调用")
     return p
+
+
+def baseline_for(doc: dict[str, Any], path: Path) -> tuple[dict[str, Any], Path] | None:
+    """What to compare a result with: a re-verification with its source, anything else with previous_result."""
+    if doc["config"].get("reverify_of"):
+        src = Path(doc["config"]["reverify_of"])
+        try:
+            return load_result(src), src
+        except DataError:
+            return None
+    return previous_result(doc, path, path.parent)
+
+
+def expected_runs(cfg: dict[str, Any]) -> list[tuple[str, int]]:
+    """The (sample id, run) pairs a result should end up with."""
+    if cfg.get("reverify_runs"):
+        return [(sid, k) for sid, k in cfg["reverify_runs"]]
+    return [(sid, k) for sid in cfg["sample_ids"] for k in range(1, cfg.get("repeat", 1) + 1)]
+
+
+def reverify_config(src: dict[str, Any], src_path: Path, samples: list[dict[str, Any]], args: argparse.Namespace,
+                    log: Log) -> dict[str, Any]:
+    """The config of a re-verification: the source's, with the current prompts and only its finished runs."""
+    present = {s["id"] for s in samples}
+    finished = [run_key(r) for r in src["samples"] if r["status"] == "ok"]
+    gone = sorted({sid for sid, _ in finished if sid not in present})
+    if gone:
+        log(f"跳过已经不在数据集里的样本：{', '.join(gone)}")
+    unfinished = sorted({r["id"] for r in src["samples"] if r["status"] != "ok"})
+    if unfinished:
+        log(f"跳过原结果里没有完成的样本（没有完整的候选）：{', '.join(unfinished)}")
+    runs = [[sid, k] for sid, k in finished if sid in present]
+    cfg = copy.deepcopy(src["config"])
+    cfg.update(
+        sample_ids=list(dict.fromkeys(sid for sid, _ in runs)),
+        reverify_of=str(src_path.resolve()),
+        reverify_runs=runs,
+        verify=True,
+        verifier_concurrency=args.concurrency,
+        verifier_max_turns=ReviewConfig().verifier_max_turns,
+        plausible_hidden=True,
+        prompt_hash=prompt_hash(),
+        note=args.note,
+    )
+    return cfg
 
 
 def make_llm(cfg: dict[str, Any]) -> LLMClient:
@@ -841,7 +969,7 @@ def rescore(path: Path) -> int:
         return EXIT_ERROR
     doc["metrics"] = score(doc["samples"], doc["config"]["model"])
     save(path, doc)
-    prev = previous_result(doc, path, path.parent)
+    prev = baseline_for(doc, path)
     print(render_report(doc, doc["metrics"], compare(doc, *prev) if prev else None), end="")
     return EXIT_OK
 
@@ -866,6 +994,25 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
             samples = pick(load_samples(data_dir, cfg["datasets"], "all"), ids=cfg["sample_ids"])
             repo = Path(doc["repo"]) if doc.get("repo") else args.repo
             log(f"继续 {_display(out)}，沿用它的配置（命令行上的审查选项不起作用）")
+        elif args.reverify:
+            src = load_result(args.reverify)
+            src_data = PROJECT_ROOT / src["data_dir"]
+            samples = load_samples(src_data, src["config"]["datasets"], "all")
+            cfg = reverify_config(src, args.reverify, samples, args, log)
+            samples = pick(samples, ids=cfg["sample_ids"])
+            repo = Path(src["repo"]) if src.get("repo") else args.repo
+            started = datetime.now().astimezone()
+            out = args.out or RESULTS_DIR / f"{started:%Y%m%d-%H%M%S}.json"
+            doc = {
+                "version": RESULT_VERSION,
+                "started": started.isoformat(timespec="seconds"),
+                "finished": None,
+                "data_dir": src["data_dir"],
+                "repo": src.get("repo"),
+                "config": cfg,
+                "samples": [],
+            }
+            log(f"复核 {_display(args.reverify)} 的候选：只重跑 verifier，沿用它的样本、模型和匹配结果")
         else:
             if args.repeat < 1:
                 raise DataError("--repeat 至少是 1")
@@ -893,6 +1040,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
                 "judge_effort": JUDGE_EFFORT,
                 "match_window": MATCH_WINDOW,
                 "prompt_hash": prompt_hash(),
+                "plausible_hidden": True,
                 "note": args.note,
             }
             started = datetime.now().astimezone()
@@ -916,14 +1064,26 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         return EXIT_ERROR
 
     repeat = cfg.get("repeat", 1)
+    sources: dict[tuple[str, int], dict[str, Any]] = {}
+    if cfg.get("reverify_of"):
+        try:
+            sources = {run_key(r): r for r in load_result(Path(cfg["reverify_of"]))["samples"]}
+        except DataError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return EXIT_ERROR
+    by_id = {s["id"]: s for s in samples}
     done = {run_key(r) for r in doc["samples"] if r["status"] == "ok"}
-    todo = [(s, k) for s in samples for k in range(1, repeat + 1) if (s["id"], k) not in done]
+    todo = [(by_id[sid], k) for sid, k in expected_runs(cfg) if (sid, k) not in done]
     by_ds = Counter(s["dataset"] for s, _ in todo)
     unit = "次审查" if repeat > 1 else "个样本"
+    if sources:
+        n = sum(len(sources[(s["id"], k)]["findings"]) for s, k in todo)
+        cost = f"粗估费用 ${EST_COST_PER_CANDIDATE * n:.1f}（{n} 条候选，按每条约 ${EST_COST_PER_CANDIDATE} 估）"
+    else:
+        cost = f"粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每次审查约 ${EST_COST_PER_SAMPLE} 估）"
     log(
-        f"要跑 {len(todo)} {unit}（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
-        + f"），粗估费用 ${EST_COST_PER_SAMPLE * len(todo):.1f}（按每次审查约 ${EST_COST_PER_SAMPLE} 估）。"
-        f"会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}"
+        f"要{'复核' if sources else '跑'} {len(todo)} {unit}（" + "、".join(f"{k} {by_ds[k]}" for k in DATASETS if by_ds[k])
+        + f"），{cost}。会把这些样本的代码发送到 DeepSeek API。结果写到 {_display(out)}"
     )
     if args.dry_run:
         for s, k in todo:
@@ -947,7 +1107,10 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
     def work(sample: dict[str, Any], k: int) -> None:
         sid = run_name({"id": sample["id"], "run": k}, repeat)
         stage_log = (lambda m: log(f"  [{sid}] {m}")) if args.verbose else None
-        record = run_sample(sample, roots[sample["id"]], llm, cfg, run=k, log=stage_log, tool_log=stage_log)
+        if sources:
+            record = reverify_sample(sources[(sample["id"], k)], roots[sample["id"]], llm, cfg, log=stage_log)
+        else:
+            record = run_sample(sample, roots[sample["id"]], llm, cfg, run=k, log=stage_log, tool_log=stage_log)
         with lock:
             doc["samples"] = sorted([*doc["samples"], record], key=lambda r: (order[r["id"]], r.get("run", 1)))
             save(out, doc)
@@ -960,7 +1123,9 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
         got = f"，命中 {sum(h[0] for h in hits.values())}/{len(hits)} 个 bug" if hits else ""
         cost = Usage(**record["usage"]).estimate_cost(cfg["model"])
         state = "完成" if record["status"] == "ok" else f"未完成（{record['error'][:120]}）"
-        log(f"[{n}/{len(todo)}] {sid}：{state}，报告 {reported} 条{got}，reviewer {record['reviewer_turns']} 轮，"
+        # a re-verification copies the reviewer fields from its source, which results from before 12-08 lack
+        effort = f"复核 {len(record['findings'])} 条候选" if sources else f"reviewer {record['reviewer_turns']} 轮"
+        log(f"[{n}/{len(todo)}] {sid}：{state}，报告 {reported} 条{got}，{effort}，"
             f"{_money(cost)}，{record['elapsed']:.0f} 秒")
 
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
@@ -980,7 +1145,7 @@ def main(argv: list[str] | None = None, *, llm: LLMClient | None = None) -> int:
     doc["wall_seconds"] = round(doc.get("wall_seconds", 0) + time.monotonic() - wall, 1)
     doc["metrics"] = score(doc["samples"], cfg["model"])
     save(out, doc)
-    prev = previous_result(doc, out, out.parent)
+    prev = baseline_for(doc, out)
     print(render_report(doc, doc["metrics"], compare(doc, *prev) if prev else None), end="")
     return EXIT_OK if all(r["status"] == "ok" for r in doc["samples"]) else EXIT_ERROR
 

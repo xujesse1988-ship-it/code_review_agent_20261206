@@ -55,6 +55,9 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
     unverified = [i for i in result.incomplete if i.stage == "verifier"]
     if unverified:
         lines.append(_c(f"{len(unverified)} 条问题验证未完成，已按“未验证”保留。", "33", color))
+    if result.hidden_plausible:
+        lines.append(_c(f"另有 {len(result.hidden_plausible)} 条“可能成立”的问题未展示（成立与否取决于代码里确认不了的条件），"
+                        "加 --show-plausible 查看。", "dim", color))
     if result.hidden_nits:
         lines.append(_c(f"另有 {result.hidden_nits} 条 nit 未展示，加 --show-nits 查看。", "dim", color))
     if verbose and result.dropped:
@@ -117,6 +120,7 @@ def to_json(result: ReviewResult) -> dict[str, Any]:
         "complete": result.reviewer_ok,
         "findings": [f.model_dump() for f in result.findings],
         "hidden_nits": result.hidden_nits,
+        "hidden_plausible": [f.model_dump() for f in result.hidden_plausible],
         "dropped": [{"reason": d.reason, **d.finding.model_dump()} for d in result.dropped],
         "incomplete": [
             {"stage": i.stage, "status": i.status, "error": i.error, "finding": i.finding.model_dump() if i.finding else None}
