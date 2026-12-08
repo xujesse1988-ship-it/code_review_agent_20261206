@@ -35,6 +35,13 @@ Design doc, "Eval 方案". Three steps, with a person checking the candidates in
    If ``candidates/injected.json`` exists (made by ``python -m eval.inject_bugs``), its kept
    candidates go to ``eval/data/injected.jsonl`` the same way.
 
+   ``candidates/manual.json`` (optional, written by hand) holds history samples for bugs that
+   were never fixed, so no fix commit can be traced: each names the commit that introduced the
+   bug (``origin.sha``), the ``paths`` to review, the ``bugs`` with their locations in that
+   commit, and ``found_by`` (who found the bug and how; a bug the reviewer under test found
+   itself does not belong here, it would inflate recall). They are checked and split like the
+   traced candidates and merged into ``history.jsonl``; their bug ids are ``<origin>-m<n>``.
+
 One sample per line::
 
     {"id": "history-91e889e", "dataset": "history", "split": "train",
@@ -46,7 +53,9 @@ One sample per line::
 A sample is reviewed as ``review --commit <commit> --paths <paths...>``. Line numbers are
 new-file line numbers in ``commit``, as in a Finding. ``category`` uses the Finding categories,
 so recall can be counted per category (M1 reviews only ``logic``). Clean samples have ``"bugs": []``.
-Injected samples add ``"repo"`` (the workspace clone that holds the commit, relative to this project),
+Bugs from ``manual.json`` carry ``"found_by"`` instead of ``"fix_commit"``; their ``code`` is
+read from the commit at finalize. Injected samples add ``"repo"`` (the workspace clone that holds
+the commit, relative to this project),
 ``"base"`` (the real commit it copies) and an ``"operator"`` on each bug, for recall per operator.
 """
 
@@ -621,6 +630,11 @@ def shape_problems(c: Any, kind: str) -> list[str]:
     if kind == "injected":
         if not sha_of("commit") or not isinstance(c.get("repo"), str):
             problems.append(f"{cid}：缺少 commit.sha 或 repo")
+    elif kind == "manual":
+        if not sha_of("origin"):
+            problems.append(f"{cid}：缺少 origin.sha")
+        if not isinstance(c.get("found_by"), str) or not c["found_by"].strip():
+            problems.append(f"{cid}：found_by 要写明是谁、怎么发现的这个 bug")
     elif not sha_of("origin") or not sha_of("fix"):
         problems.append(f"{cid}：缺少 origin.sha 或 fix.sha")
     bugs = c.get("bugs")
@@ -643,18 +657,23 @@ def shape_problems(c: Any, kind: str) -> list[str]:
     return problems
 
 
-def history_samples(kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One sample per origin commit: fixes of bugs the same commit introduced are merged."""
+def history_samples(kept: list[dict[str, Any]], manual: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """One sample per origin commit: fixes of bugs the same commit introduced are merged, and so
+    are hand-written bugs (``manual``) that commit introduced."""
     by_origin: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for c in kept:
+    for c in [*kept, *manual]:
         by_origin[c["origin"]["sha"]].append(c)
     samples = []
     for sha, cands in by_origin.items():
-        bugs = [
-            _bug(bug, f"{c['fix']['sha'][:7]}-{i}", fix_commit=c["fix"]["sha"])
-            for c in cands
-            for i, bug in enumerate(c["bugs"], 1)
-        ]
+        bugs = []
+        for c in cands:
+            for i, bug in enumerate(c["bugs"], 1):
+                if "fix" in c:
+                    bugs.append(_bug(bug, f"{c['fix']['sha'][:7]}-{i}", fix_commit=c["fix"]["sha"]))
+                else:  # the code is read from the commit, so an edited line number cannot leave it stale
+                    b = _bug(bug, f"{sha[:7]}-m{i}", found_by=c["found_by"])
+                    b["locations"] = [{k: v for k, v in loc.items() if k != "code"} for loc in b["locations"]]
+                    bugs.append(b)
         paths = sorted({p for c in cands for p in c["paths"]})
         samples.append(_sample("history", sha, paths, bugs))
     return samples
@@ -734,7 +753,14 @@ def check_sample(root: Path, s: dict[str, Any], max_diff_lines: int) -> tuple[li
             f = by_path.get(loc["file"])
             if f is None:
                 errors.append(f"{where}：{loc['file']} 不在 diff 里")
-            elif not 1 <= loc["start_line"] <= loc["end_line"]:
+                continue
+            if "code" not in loc:
+                lines = run_git(root, ["show", f"{sha}:{loc['file']}"]).splitlines()
+                if not 1 <= loc["start_line"] <= loc["end_line"] <= len(lines):
+                    errors.append(f"{where}：行号范围不对 {loc['start_line']}-{loc['end_line']}（文件共 {len(lines)} 行）")
+                    continue
+                loc["code"] = [f"{n}: {lines[n - 1]}" for n in range(loc["start_line"], loc["end_line"] + 1)]
+            if not 1 <= loc["start_line"] <= loc["end_line"]:
                 errors.append(f"{where}：行号范围不对 {loc['start_line']}-{loc['end_line']}")
             elif not touches_added(f, loc):
                 warnings.append(f"{where}：{loc['file']}:{loc['start_line']}-{loc['end_line']} 不在新增的行上")
@@ -786,10 +812,10 @@ def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Lo
     kept: dict[str, list[dict[str, Any]]] = {}
     undecided = 0
     errors: list[str] = []
-    for name in ("history", "clean", "injected"):
+    for name in ("history", "clean", "injected", "manual"):
         path = cand_dir / f"{name}.json"
         if not path.exists():
-            if name == "injected":  # optional: made by python -m eval.inject_bugs
+            if name in ("injected", "manual"):  # optional: made by python -m eval.inject_bugs / by hand
                 continue
             print(f"错误：没有 {path}，先不加 --finalize 运行一次生成候选", file=sys.stderr)
             return EXIT_ERROR
@@ -803,7 +829,7 @@ def finalize(root: Path, data_dir: Path, seed: int, max_diff_lines: int, log: Lo
             print(f"错误：{e}", file=sys.stderr)
         return EXIT_ERROR
     datasets = {
-        "history": history_samples(kept["history"]),
+        "history": history_samples(kept["history"], kept.get("manual", [])),
         "clean": [_sample("clean", c["commit"]["sha"], c["paths"], []) for c in kept["clean"]],
     }
     if "injected" in kept:

@@ -1,0 +1,127 @@
+{
+  "instructions": "没有修复提交的 history 样本：bug 至今没修，追溯不到引入提交，所以手工写明。origin.sha 是引入 bug 的提交，paths 是审查的文件，locations 是 bug 在这个提交里的行号（新文件的行号，code 在 finalize 时从提交里读出）。found_by 写明是谁、怎么发现的；被测的 review-agent 自己找到的 bug 不要放进来，否则召回会虚高。只收没有争议的 bug：算不算 bug 需要人来权衡的（比如有意为之的分阶段改动、开发中暂时缺的依赖），不收，标成 \"keep\": false 并在 reject_reason 写明理由。这类 bug 没有开发者亲手修复来确认，门槛比修复提交高。审核后把要用的改成 \"keep\": true，再运行 python -m eval.build_dataset --repo <repo> --finalize。",
+  "candidates": [
+    {
+      "id": "manual-568e6ac",
+      "keep": false,
+      "found_by": "2026-12-07 整理 clean 候选时由 Claude（不是被测的 review-agent）读提交发现，2026-12-08 在原提交上复核",
+      "note": "提交说明写了有意删除旧接口，但只说前端引用旧 /api/private-students 的地方后续处理，没提这个接口；设计文档 coaching.md 仍把它列为 web-app 使用的接口。HEAD 上 web 仍调用旧地址。审查只能把问题报在 diff 里的文件上，所以位置是 controller.ts 被删路由的位置，不是 web 的调用处。",
+      "origin": {
+        "sha": "568e6ac0bba563e66e0d8ccfa9b67543ffc3ab81",
+        "subject": "refactor(coaching): controller 路由切换 + scheduler 入库分支补齐"
+      },
+      "paths": [
+        "server/modules/coaching/controller.ts",
+        "server/modules/coaching/repository.ts",
+        "server/modules/coaching/service.ts"
+      ],
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "删除了旧接口 POST /api/private-lessons/book（body { slotId, venueId }），但 web 端还在调用它：教练主页的“预约私教”按钮（CoachProfilePage.tsx:296）进入 /coaches/:id/private-lessons，PrivateLessonBookingPage → useBookPrivateLesson → coaching-api.ts:441 仍请求这个地址，学员在 web 上预约私教会得到 404。",
+          "locations": [
+            {
+              "file": "server/modules/coaching/controller.ts",
+              "start_line": 196,
+              "end_line": 198
+            }
+          ]
+        }
+      ],
+      "reject_reason": "2026-12-08 不收：有争议。这是后端先行的重构，提交说明写了前端引用由后续子任务 / 第二期处理，子任务 5（50e002e）也写着“第二期（前端）任务清单……待接力”。web 端暂时调不通是计划内的，只是第二期一直没做，算不算这个提交的 bug 需要人来权衡。"
+    },
+    {
+      "id": "manual-3c528d0",
+      "keep": false,
+      "found_by": "2026-12-07 整理 clean 候选时由 Claude（不是被测的 review-agent）读提交发现，2026-12-08 在原提交上复核",
+      "note": "初审还记了一条：下拉刷新时 setPage(1) 后马上 refetch，刷新的是旧页码。只在翻过页、且第 1 页缓存未过期（30 秒）时才有影响，证据不够硬，没有收。注意：这个提交上还没有登录页（d790031 在并行分支上），列表查询要登录才会执行，所以严格按“这个版本里能不能发生”判断，这个 bug 在这个快照里触发不了；登录页合并后会发生，HEAD 上仍未修。",
+      "origin": {
+        "sha": "3c528d06bf5beb26e60126252a40978e008f7c1e",
+        "subject": "feat(mini): 实现教练列表页 #110"
+      },
+      "paths": [
+        "mini/src/apis/coaching.ts",
+        "mini/src/pages/coach-list/index.tsx"
+      ],
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "上拉加载更多只把 page 加 1：queryKey 里带着 page，coaches 直接取当前这一页的 data.items，没有把各页累积起来。教练超过一页（10 个）时，滑到底部后列表被换成第 2 页的内容，第 1 页的教练消失，而不是追加在后面。",
+          "locations": [
+            {
+              "file": "mini/src/pages/coach-list/index.tsx",
+              "start_line": 35,
+              "end_line": 48
+            },
+            {
+              "file": "mini/src/pages/coach-list/index.tsx",
+              "start_line": 66,
+              "end_line": 70
+            }
+          ]
+        }
+      ],
+      "reject_reason": "2026-12-08 不收：有争议。这个提交上还没有登录页（在并行分支上），列表查询要登录才会执行，只看这个提交触发不了；算不算 bug 需要人来权衡。"
+    },
+    {
+      "id": "manual-e57ebef",
+      "keep": true,
+      "found_by": "2026-12-07 整理 clean 候选时由 Claude（不是被测的 review-agent）读提交发现，2026-12-08 在原提交上复核",
+      "note": "初审还记了两条，没有收：参与者列表用 p.id 当 key 而服务端返回的是 userId，只影响 React 的 key，不是功能问题；creator 可能为 null，但这个版本里没有删除用户的代码，触发不了。",
+      "origin": {
+        "sha": "e57ebef6af517b685447525fd066c57ffd707ced",
+        "subject": "feat(mini): 实现活动详情页 #105"
+      },
+      "paths": [
+        "mini/src/apis/activity.ts",
+        "mini/src/pages/activity-detail/index.tsx"
+      ],
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "页面用 activity.isParticipant 决定显示哪些按钮，但服务端 GET /api/activities/:id（activity/service.ts 的 getActivityDetail）不返回这个字段；按设计文档 web-app-activity.md，应由前端根据 participants 里的 userId 自己判断。这个值总是 undefined，已经参加活动的用户仍看到“我要参加”，也看不到“退出活动”。",
+          "locations": [
+            {
+              "file": "mini/src/pages/activity-detail/index.tsx",
+              "start_line": 156,
+              "end_line": 158
+            },
+            {
+              "file": "mini/src/apis/activity.ts",
+              "start_line": 87,
+              "end_line": 87
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "manual-14cae1e",
+      "keep": true,
+      "found_by": "2026-12-07 整理 clean 候选时由 Claude（不是被测的 review-agent）读提交发现，2026-12-08 在原提交上复核",
+      "note": "profile/index.tsx:87 有同样的问题，但那一行是更早的 656b150 写的，不在这个提交的改动里，所以不算这个样本的 bug。",
+      "origin": {
+        "sha": "14cae1e798f32c7c701df0baf86051f6f5adcf1e",
+        "subject": "feat(mini): 实现战绩历史页 #116"
+      },
+      "paths": [
+        "mini/src/apis/match-record.ts",
+        "mini/src/pages/match-record-list/index.tsx",
+        "mini/src/pages/profile/index.tsx"
+      ],
+      "bugs": [
+        {
+          "category": "logic",
+          "description": "服务端返回的 winRate 已经是百分数（match-record/service.ts：Math.round(wins / denominator * 1000) / 10，例如 62.5；设计文档 match-record.md 也这样定义），战绩历史页又乘了 100，胜率显示成 6250%。",
+          "locations": [
+            {
+              "file": "mini/src/pages/match-record-list/index.tsx",
+              "start_line": 194,
+              "end_line": 194
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

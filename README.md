@@ -47,7 +47,15 @@ uv run python -m eval.build_dataset --repo /home/shaopeng/smash_mate --finalize
 uv run python -m eval.inject_bugs --repo /home/shaopeng/smash_mate
 ```
 
-它在 `eval/workspace/smash_mate`（smash_mate 的克隆，`node_modules` 链接到原仓库）里，对 `server/modules/*/service.ts`、`repository.ts` 逐个尝试 5 类植入：off-by-one、条件取反、漏掉 null 检查、返回值未使用、错误的默认值。只保留类型检查发现不了、而且让原本通过的测试失败的植入，再把这处改动放进最初写那几行代码的提交的副本里，作为样本审查的提交。原仓库不会被改动。工作副本删掉后，用 `--restore` 可以按候选文件重建出 sha 相同的提交。
+至今没修的 bug 没有修复提交，追溯不到引入它的提交，要手工写进 `eval/data/candidates/manual.json`。每条写明：
+
+- 引入 bug 的提交（`origin.sha`）和要审查的文件（`paths`）；
+- bug 的描述，以及它在那个提交里的行号；
+- `found_by`：谁、怎么发现的这个 bug。
+
+同样标 keep 后运行 `--finalize`，样本会并进 `history.jsonl`，bug id 是 `<提交>-m<n>`。被测的 review-agent 自己找到的 bug 不要放进来，否则召回会虚高。
+
+植入脚本在 `eval/workspace/smash_mate`（smash_mate 的克隆，`node_modules` 链接到原仓库）里，对 `server/modules/*/service.ts`、`repository.ts` 逐个尝试 5 类植入：off-by-one、条件取反、漏掉 null 检查、返回值未使用、错误的默认值。只保留类型检查发现不了、而且让原本通过的测试失败的植入，再把这处改动放进最初写那几行代码的提交的副本里，作为样本审查的提交。原仓库不会被改动。工作副本删掉后，用 `--restore` 可以按候选文件重建出 sha 相同的提交。
 
 ## 跑评测
 

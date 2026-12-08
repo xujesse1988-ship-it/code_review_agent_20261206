@@ -199,6 +199,72 @@ def test_finalize_merges_fixes_of_the_same_commit(history, tmp_path):
     assert clean["commit"] == shas["format"] and clean["bugs"] == [] and clean["diff_lines"] == 3
 
 
+def write_manual(data: Path, *cands: dict) -> None:
+    (data / "candidates" / "manual.json").write_text(json.dumps({"candidates": list(cands)}, ensure_ascii=False))
+
+
+def manual(sha: str, **changes) -> dict:
+    """money() was never fixed: a hand-written bug on its only real line."""
+    c = {
+        "id": "manual-format", "keep": True, "found_by": "整理数据时人工审查发现",
+        "origin": {"sha": sha}, "paths": ["src/format.ts"],
+        "bugs": [{"description": "负数金额格式不对", "locations": [{"file": "src/format.ts", "start_line": 2, "end_line": 2}]}],
+    }
+    c.update(changes)
+    return c
+
+
+def test_finalize_adds_hand_written_history_samples(history, tmp_path):
+    root, shas = history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(root), "--data-dir", str(data), "-q"])
+    keep_all(data, "history")
+    stale = manual(shas["format"])
+    stale["bugs"][0]["locations"][0]["code"] = ["9: 旧的代码"]  # code is always read again from the commit
+    write_manual(data, stale, manual(shas["ui"], id="manual-ui", keep=None))
+    assert bd.main(["--repo", str(root), "--data-dir", str(data), "--finalize", "-q"]) == 0
+
+    by_id = {s["id"]: s for s in jsonl(data / "history.jsonl")}
+    assert set(by_id) == {f"history-{shas['calc'][:7]}", f"history-{shas['format'][:7]}"}  # manual-ui is undecided
+    s = by_id[f"history-{shas['format'][:7]}"]
+    assert (s["subject"], s["paths"], s["diff_lines"]) == ("feat: money format", ["src/format.ts"], 3)
+    assert s["bugs"] == [{
+        "id": f"{shas['format'][:7]}-m1", "found_by": "整理数据时人工审查发现", "category": "logic",
+        "description": "负数金额格式不对",
+        "locations": [{"file": "src/format.ts", "start_line": 2, "end_line": 2,
+                       "code": ["2:   return (cents / 100).toFixed(2);"]}],
+    }]
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"found_by": " "}, "found_by 要写明"),
+    ({"origin": {}}, "缺少 origin.sha"),
+    ({"bugs": [{"description": "d", "locations": [{"file": "src/format.ts", "start_line": 2, "end_line": 7}]}]},
+     "行号范围不对 2-7（文件共 3 行）"),
+    ({"paths": ["src/format.ts", "docs/format.md"],
+      "bugs": [{"description": "d", "locations": [{"file": "src/calc.ts", "start_line": 1, "end_line": 1}]}]},
+     "src/calc.ts 不在 diff 里"),
+])
+def test_finalize_checks_hand_written_samples(history, tmp_path, capsys, change, error):
+    root, shas = history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(root), "--data-dir", str(data), "-q"])
+    write_manual(data, manual(shas["format"], **change))
+    assert bd.main(["--repo", str(root), "--data-dir", str(data), "--finalize", "-q"]) == bd.EXIT_ERROR
+    assert error in capsys.readouterr().err
+    assert not (data / "history.jsonl").exists()
+
+
+def test_finalize_refuses_a_hand_written_bug_in_a_clean_sample(history, tmp_path, capsys):
+    root, shas = history
+    data = tmp_path / "data"
+    bd.main(["--repo", str(root), "--data-dir", str(data), "-q"])
+    keep_all(data, "clean")  # the money format commit is a clean candidate
+    write_manual(data, manual(shas["format"]))
+    assert bd.main(["--repo", str(root), "--data-dir", str(data), "--finalize", "-q"]) == bd.EXIT_ERROR
+    assert f"提交 {shas['format'][:10]} 同时出现在 history 和 clean 里" in capsys.readouterr().err
+
+
 def test_finalize_refuses_a_location_outside_the_diff(history, tmp_path, capsys):
     root, _ = history
     data = tmp_path / "data"
