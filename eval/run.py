@@ -40,6 +40,9 @@ Each record lists every candidate that went to the verifier, with its ``stage``:
 (in the final report), ``plausible`` (verifier said plausible; hidden by default since
 2026-12-08), ``refuted`` or ``duplicate``. Results written before then hold only ``reported``
 and ``refuted`` ones, and their ``reported`` include plausible findings, which were shown then.
+A ``duplicate`` names in ``kept`` the finding kept in its place; a gold bug it hits counts as
+found when that finding (or the one that in turn replaced it) is reported. Earlier duplicates
+have no ``kept`` and never count.
 
 Results go to ``eval/results/<timestamp>.json``. The file is rewritten after every sample, so
 ``--resume`` can finish an interrupted run (it reruns the reviews that did not finish). The
@@ -299,10 +302,13 @@ def review_config(cfg: dict[str, Any]) -> ReviewConfig:
     )
 
 
-def candidate_stages(result: ReviewResult) -> list[tuple[Any, str]]:
-    """Each candidate the verifier saw, in the reviewer's order, with where it ended up."""
+def candidate_stages(result: ReviewResult) -> list[tuple[Any, str, int | None]]:
+    """Each candidate the verifier saw, in the reviewer's order, with where it ended up and, for a
+    duplicate, the index of the candidate kept in its place."""
     reported = {id(f) for f in result.findings}
     plausible = {id(f) for f in result.hidden_plausible}
+    index = {id(f): i for i, f in enumerate(result.candidates)}
+    kept = {id(d.finding): index.get(id(d.kept)) for d in result.dropped if d.kept is not None}
     out = []
     for f in result.candidates:
         if id(f) in reported:
@@ -313,7 +319,7 @@ def candidate_stages(result: ReviewResult) -> list[tuple[Any, str]]:
             stage = "refuted"
         else:
             stage = "duplicate"
-        out.append((f, stage))
+        out.append((f, stage, kept.get(id(f)) if stage == "duplicate" else None))
     return out
 
 
@@ -382,8 +388,10 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
         return record
 
     record["usage"] = usage_dict(result.usage)
-    record["reviewer_status"] = next(
-        (i.status for i in result.incomplete if i.stage.startswith("reviewer")), "ok")
+    statuses = [lr.status for lr in result.reviewers]
+    # any lens out of turns counts as out of turns, whatever ended the others
+    record["reviewer_status"] = "max_turns" if "max_turns" in statuses else next(
+        (x for x in statuses if x != "ok"), "ok")
     record["reviewer_turns"] = result.reviewer_turns  # the most any lens took
     record["reviewer_tool_calls"] = result.reviewer_tool_calls  # all lenses together
     record["reviewer_lenses"] = [
@@ -398,7 +406,8 @@ def run_sample(sample: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[str
             f"{i.stage} {i.status} {i.error}".strip() for i in result.incomplete if i.stage.startswith("reviewer")
         )
     record["verifier_incomplete"] = sum(1 for i in result.incomplete if i.stage == "verifier")
-    findings = [{**f.model_dump(), "stage": stage, "label": None} for f, stage in candidate_stages(result)]
+    findings = [{**f.model_dump(), "stage": stage, "kept": kept, "label": None}
+                for f, stage, kept in candidate_stages(result)]
     record["findings"] = findings
 
     judge_usage = Usage()
@@ -435,7 +444,7 @@ def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[s
     """Verify an earlier record's candidates again, keeping its matches and labels. Never raises.
 
     The findings keep their order, so judgments (which point at findings by index) and labels stay
-    valid; each finding's verdict, evidence, note, severity and stage are replaced.
+    valid; each finding's verdict, evidence, note, severity, stage and kept are replaced.
     """
     started = time.monotonic()
     record = copy.deepcopy(src)
@@ -450,8 +459,8 @@ def reverify_sample(src: dict[str, Any], root: Path, llm: LLMClient, cfg: dict[s
         record.update(status="error", error=error, usage=usage_dict(Usage()),
                       elapsed=round(time.monotonic() - started, 1))
         return record
-    for f, (cand, stage) in zip(record["findings"], candidate_stages(result)):
-        f.update(cand.model_dump(include={"severity", "verdict", "evidence", "note"}), stage=stage)
+    for f, (cand, stage, kept) in zip(record["findings"], candidate_stages(result)):
+        f.update(cand.model_dump(include={"severity", "verdict", "evidence", "note"}), stage=stage, kept=kept)
     record["verifier_incomplete"] = sum(1 for i in result.incomplete if i.stage == "verifier")
     record["usage"] = usage_dict(result.usage)
     record["elapsed"] = round(time.monotonic() - started, 1)
@@ -472,15 +481,27 @@ def truth(record: dict[str, Any], i: int) -> str:
     return "unknown"
 
 
+def in_report(record: dict[str, Any], i: int) -> bool:
+    """Whether finding ``i``'s defect is in the final report: the finding was reported, or it was
+    dropped as a repeat of one that was (following ``kept`` through repeats of repeats)."""
+    findings = record["findings"]
+    seen = set()
+    while findings[i]["stage"] == "duplicate" and findings[i].get("kept") is not None and i not in seen:
+        seen.add(i)
+        i = findings[i]["kept"]
+    return findings[i]["stage"] == "reported"
+
+
 def bug_hits(record: dict[str, Any]) -> dict[str, tuple[bool, bool]]:
-    """bug id → (hit by a reported finding, hit by any candidate including refuted ones)."""
-    stage = {i: f["stage"] for i, f in enumerate(record["findings"])}
+    """bug id → (hit by a finding whose defect is in the report, hit by any candidate including refuted
+    ones). A repeat dropped in favour of a reported finding counts: the dedupe judged that finding to be
+    the same defect, though it may sit further from the gold location or read differently."""
     hits = {b["id"]: (False, False) for b in record["bugs"]}
     for j in record["judgments"]:
         if j["verdict"] not in HITS or j["bug"] not in hits:
             continue
         reported, candidate = hits[j["bug"]]
-        hits[j["bug"]] = (reported or stage.get(j["finding"]) == "reported", True)
+        hits[j["bug"]] = (reported or in_report(record, j["finding"]), True)
     return hits
 
 
@@ -626,9 +647,10 @@ def repo_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def lens_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Per lens: where its candidates ended up, the precision of those it got into the report, the gold
-    bugs it found and its turns. A bug counts as found when a finding of the lens that the verifier let
-    through hit it: reported, or dropped as a repeat of another lens's finding. ``bugs_only`` counts the
-    bugs no other lens found in the same review."""
+    bugs it found and its turns. A bug counts as found when a finding of the lens whose defect is in the
+    report hit it: reported, or dropped as a repeat of a reported finding (``in_report``), so the bugs
+    found by each lens add up to the overall hits. ``bugs_only`` counts the bugs no other lens found in
+    the same review."""
     out: dict[str, dict[str, Any]] = {}
     turns: defaultdict[str, list[int]] = defaultdict(list)
 
@@ -649,7 +671,7 @@ def lens_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         found: defaultdict[str, set[str]] = defaultdict(set)  # bug → lenses
         for j in r["judgments"]:
             f = r["findings"][j["finding"]]
-            if j["verdict"] in HITS and f["stage"] in ("reported", "duplicate"):
+            if j["verdict"] in HITS and in_report(r, j["finding"]):
                 found[j["bug"]].add(f.get("lens", "logic"))
         for lenses in found.values():
             for lens in lenses:
@@ -976,11 +998,13 @@ def compare(doc: dict[str, Any], prev: dict[str, Any], prev_path: Path) -> list[
     if finished(prev) != finished(doc):
         lines.append(f"  完成 {finished(prev)} → {finished(doc)}")
     setting = lambda d, k: d["config"].get(k, CONFIG_DEFAULTS.get(k))  # noqa: E731
+    # the order of the lenses changes nothing (the prompt hash ignores it too)
+    same = lambda a, b, k: sorted(a) == sorted(b) if k == "lenses" and a and b else a == b  # noqa: E731
     changed = [
         f"{k} {setting(prev, k)} → {setting(doc, k)}"
         for k in ("model", "lenses", "effort", "verify", "judge", "prompt_hash", "repeat", "plausible_hidden",
                   "reviewer_max_turns", "verifier_max_turns")
-        if setting(prev, k) != setting(doc, k)
+        if not same(setting(prev, k), setting(doc, k), k)
     ]
     if changed:
         lines.append("  配置变化：" + "；".join(changed))

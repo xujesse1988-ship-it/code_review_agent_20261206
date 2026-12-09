@@ -570,8 +570,9 @@ def test_all_lenses(data: Path, repo: Path, tmp_path: Path, capsys):
     assert [(x["lens"], x["status"], x["turns"], x["submitted"]) for x in rec["reviewer_lenses"]] == [
         ("logic", "ok", 2, 3), ("security", "ok", 2, 1), ("concurrency", "ok", 2, 0), ("api_contract", "ok", 2, 0)]
     assert {c["lens"] for c in rec["reviewer_calls"]} == set(LENS_NAMES)
-    assert [(f["line"], f["lens"], f["stage"]) for f in rec["findings"]] == [
-        (3, "logic", "reported"), (9, "logic", "refuted"), (13, "logic", "reported"), (4, "security", "duplicate")]
+    assert [(f["line"], f["lens"], f["stage"], f["kept"]) for f in rec["findings"]] == [
+        (3, "logic", "reported", None), (9, "logic", "refuted", None), (13, "logic", "reported", None),
+        (4, "security", "duplicate", 0)]
     assert "[F2] src/calc.ts:4 · security 视角 · security" in script.dedupe
 
     lenses = doc["metrics"]["lenses"]
@@ -592,3 +593,50 @@ def test_all_lenses(data: Path, repo: Path, tmp_path: Path, capsys):
     out.write_text(json.dumps(doc, ensure_ascii=False))
     run(data, tmp_path / "results" / "r2.json", repo, Script(), "--ids", "history-aaa")
     assert "lenses ['logic', 'security', 'concurrency', 'api_contract'] → ['logic']" in capsys.readouterr().out
+    # the same lenses in another order are no change
+    prev = {"config": {**doc["config"], "lenses": list(reversed(LENS_NAMES))}, "samples": doc["samples"]}
+    assert not any("配置变化" in line for line in er.compare(doc, prev, out))
+
+
+def test_a_repeat_counts_for_the_finding_kept_in_its_place():
+    def rec(*findings: tuple[str, int | None]) -> dict:
+        # finding 0 hits the bug; the others are where the dedupe sent it
+        return {"id": "s", "bugs": [{"id": "b1", "category": "logic"}],
+                "findings": [{"stage": stage, "kept": kept, "lens": lens, "label": None}
+                             for (stage, kept), lens in zip(findings, ("security", "logic", "concurrency"))],
+                "judgments": [{"finding": 0, "bug": "b1", "verdict": "same"}]}
+
+    reported_far = rec(("duplicate", 1), ("reported", None))  # kept 6 lines away: never judged against b1
+    assert er.bug_hits(reported_far) == {"b1": (True, True)}
+    chain = rec(("duplicate", 1), ("duplicate", 2), ("reported", None))
+    assert er.bug_hits(chain) == {"b1": (True, True)}
+    hidden = rec(("duplicate", 1), ("plausible", None))
+    assert er.bug_hits(hidden) == {"b1": (False, True)}
+    old = rec(("duplicate", None))  # written before kept was recorded
+    assert er.bug_hits(old) == {"b1": (False, True)}
+    lenses = er.lens_metrics([reported_far, hidden])
+    assert lenses["security"]["bugs_hit"] == 1  # through reported_far only, as in the overall recall
+
+
+class ErrorAndStall(Script):
+    """logic fails at once; security keeps reading and never submits."""
+
+    def __call__(self, messages, tools):
+        if messages[0]["content"] == REVIEWER_SYSTEM:
+            if lens_of(messages) == "logic":
+                raise LLMError("rate_limit", "slow down")
+            return tool_turn(("read_file", {"path": "src/calc.ts"}))
+        return super().__call__(messages, tools)
+
+
+def test_a_lens_out_of_turns_counts_even_after_another_failed(data: Path, repo: Path, tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch):
+    out = tmp_path / "results" / "r1.json"
+    real = er.ReviewConfig
+    monkeypatch.setattr(er, "ReviewConfig", lambda **kw: real(**{"reviewer_max_turns": 3, **kw}))
+    run(data, out, repo, ErrorAndStall(), "--lens", "logic,security", "--ids", "history-aaa")
+    doc = json.loads(out.read_text())
+    (rec,) = doc["samples"]
+    assert [(x["lens"], x["status"]) for x in rec["reviewer_lenses"]] == [("logic", "error"), ("security", "max_turns")]
+    assert rec["reviewer_status"] == "max_turns"
+    assert doc["metrics"]["reviewer"]["at_limit"] == 1

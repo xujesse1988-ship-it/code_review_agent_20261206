@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"错误：打不开调用日志 {args.log_file}：{exc}", file=sys.stderr)
         return EXIT_ERROR
+    interrupted = False
     try:
         result = run_review(root, spec, llm, config, log=log, tool_log=tool_log,
                             trace=calls.trace() if calls else None)
@@ -157,13 +158,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误：{exc}", file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:
-        print("已中断", file=sys.stderr)
-        return EXIT_ERROR
+        interrupted = True
     finally:
         if calls:
             calls.close()
             if calls.failure:
                 print(f"警告：调用日志写到一半失败，之后的调用没有记录：{calls.failure}", file=sys.stderr)
+    if interrupted:
+        print("已中断", file=sys.stderr, flush=True)
+        # Agents still waiting on a model reply are told to stop but not waited for. A normal exit would
+        # join their threads, which can take as long as the reply (minutes at high effort).
+        os._exit(EXIT_ERROR)
 
     if args.json:
         print(json.dumps(to_json(result), ensure_ascii=False, indent=2))

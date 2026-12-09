@@ -3,9 +3,9 @@
 Code picks the candidates: findings from different lenses in the same file, at most
 ``CROSS_LENS_WINDOW`` lines apart, linked into groups. One low-effort model call without
 read tools says which of them describe the same defect; code keeps the best-ranked finding
-of each such set and drops the rest. Two findings from the same lens are never merged: the
-reviewer reported them as separate problems (same-lens repeats are the pipeline's own
-code check).
+of each such set and drops the rest. Two findings from the same lens never end up merged into
+one, not even through a third finding or a chain of sets: the reviewer reported them as
+separate problems (same-lens repeats are the pipeline's own code check).
 """
 
 from __future__ import annotations
@@ -99,9 +99,12 @@ def find_duplicates(
 
 def apply_sets(answer: SubmitDuplicates, by_id: dict[str, Finding], group_of: dict[str, int]) -> list[Duplicate]:
     """Turn the model's sets into drops. A set naming unknown ids loses them; a set spanning groups is
-    ignored. In each set the best-ranked finding stays and the members from other lenses go. A finding
-    dropped by an earlier set stands for the one that replaced it, so chains end at one survivor."""
+    ignored. The findings merged so far form clusters, one per defect, each led by its best-ranked
+    finding and holding at most one finding per lens. A set joins the clusters of its members, unless
+    two of them hold findings from the same lens: that lens's reviewer reported them as separate
+    problems, so the answer is in doubt and the set is ignored (in doubt, keep both)."""
     replaced: dict[int, Finding] = {}  # id() of a dropped finding → the finding kept in its place
+    lenses: dict[int, set[str]] = {}  # id() of a cluster's lead → the lenses in its cluster
     reasons: dict[int, tuple[Finding, str]] = {}
 
     def resolve(f: Finding) -> Finding:
@@ -113,12 +116,17 @@ def apply_sets(answer: SubmitDuplicates, by_id: dict[str, Finding], group_of: di
         names = [i for i in dict.fromkeys(x.strip() for x in s.ids) if i in by_id]
         if len(names) < 2 or len({group_of[i] for i in names}) > 1:
             continue
-        members = list({id(f): f for f in (resolve(by_id[i]) for i in names)}.values())
-        if len(members) < 2:
+        leads = list({id(f): f for f in (resolve(by_id[i]) for i in names)}.values())
+        if len(leads) < 2:
             continue
-        kept = min(members, key=Finding.sort_key)
-        for m in members:
-            if m is not kept and m.lens != kept.lens:
+        clusters = [lenses.get(id(f), {f.lens}) for f in leads]
+        joined = set().union(*clusters)
+        if len(joined) < sum(len(c) for c in clusters):
+            continue
+        kept = min(leads, key=Finding.sort_key)
+        lenses[id(kept)] = joined
+        for m in leads:
+            if m is not kept:
                 replaced[id(m)] = kept
                 reasons[id(m)] = (m, s.reason.strip())
     return [Duplicate(f, resolve(f), reason) for f, reason in reasons.values()]

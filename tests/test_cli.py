@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -165,3 +166,24 @@ def test_lens_option(repo: Path, use_fake, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["--repo", str(repo), "--commit", "HEAD", "--lens", "logic,style"])
     assert exc.value.code == 2 and "没有视角 style" in capsys.readouterr().err
+
+
+def test_interrupt_exits_at_once_after_closing_the_log(repo: Path, use_fake, tmp_path: Path, monkeypatch, capsys):
+    use_fake(responder([finding(3)]))
+
+    def interrupted(*args, trace, **kwargs):
+        trace.child(stage="reviewer").conversation(model="m", effort="high", max_tokens=1, tools=[]).record(
+            1, [], sent=datetime.now().astimezone(), elapsed=0.0, error="KeyboardInterrupt")
+        raise KeyboardInterrupt
+
+    def exit_now(code: int):  # os._exit would end pytest too
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli, "run_review", interrupted)
+    monkeypatch.setattr(cli.os, "_exit", exit_now)
+    log = tmp_path / "review.jsonl"
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--log-file", str(log)])
+    assert exit_info.value.code == 2
+    assert "已中断" in capsys.readouterr().err
+    assert log.read_text().strip()  # written and closed before the exit, which skips any cleanup

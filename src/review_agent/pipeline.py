@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
@@ -64,6 +64,7 @@ class ReviewConfig:
 class Dropped:
     finding: Finding
     reason: str
+    kept: Finding | None = None  # for a repeat: the finding kept in its place (it may be dropped later itself)
 
 
 @dataclass
@@ -217,19 +218,22 @@ def run_review(
         lens_log = tool_log
         if tool_log and len(lenses) > 1:
             lens_log = lambda msg: tool_log(f"  [{lens}] {msg.strip()}")  # noqa: E731
-        return review(
-            llm,
-            p.read_tools,
-            p.context,
-            lens=lens,
-            effort=config.effort,
-            max_turns=config.reviewer_max_turns,
-            max_tokens=config.max_tokens,
-            strict_tools=config.strict_tools,
-            log=lens_log,
-            trace=trace.child(stage="reviewer", lens=lens) if trace else None,
-            stop=p.stop,
-        )
+        try:
+            return review(
+                llm,
+                p.read_tools,
+                p.context,
+                lens=lens,
+                effort=config.effort,
+                max_turns=config.reviewer_max_turns,
+                max_tokens=config.max_tokens,
+                strict_tools=config.strict_tools,
+                log=lens_log,
+                trace=trace.child(stage="reviewer", lens=lens) if trace else None,
+                stop=p.stop,
+            )
+        except Exception as exc:
+            return [], _crashed(exc)
 
     outcomes = list(_parallel(one, len(lenses), p.stop, lenses))
 
@@ -294,7 +298,11 @@ def verify_candidates(
 
 def _finish(llm: LLMClient, p: _Prepared, candidates: list[Finding], config: ReviewConfig, log: Logger,
             trace: Trace | None) -> None:
-    """Steps 4 and 5: verify, then adjust severity, dedupe, hide plausible findings and sort."""
+    """Steps 4 and 5: verify, then adjust severity, set hidden plausible findings aside, dedupe and sort.
+
+    Findings that will not be shown are set aside before dedupe: otherwise a hidden plausible finding
+    could be kept in place of a shown one at the same place (it ranks first when it is more severe),
+    and the defect would leave the report."""
     result = p.result
     result.candidates = candidates
     if config.verify and candidates:
@@ -305,26 +313,36 @@ def _finish(llm: LLMClient, p: _Prepared, candidates: list[Finding], config: Rev
         if f.severity == "important" and not p.by_path[f.file].near_change(f.line, CHANGE_SLACK_LINES):
             f.severity = "pre_existing"
             f.note = _join(f.note, SEVERITY_DOWNGRADE_NOTE)
-    final: list[Finding] = []
-    for f in sorted(survivors, key=Finding.sort_key):
+    hidden = [f for f in survivors if f.verdict == "plausible" and not config.show_plausible]
+    shown = [f for f in survivors if not (f.verdict == "plausible" and not config.show_plausible)]
+    result.hidden_plausible = _dedupe_nearby(hidden, result)
+    result.findings = _dedupe_across_lenses(llm, _dedupe_nearby(shown, result), config, result, log, trace)
+
+
+def _dedupe_nearby(findings: list[Finding], result: ReviewResult) -> list[Finding]:
+    """Sorted, without findings of the same category in the same file at most ``DEDUPE_LINE_WINDOW`` lines
+    from a better-ranked one."""
+    kept: list[Finding] = []
+    for f in sorted(findings, key=Finding.sort_key):
         dup = next(
-            (k for k in final if k.file == f.file and k.category == f.category and abs(k.line - f.line) <= DEDUPE_LINE_WINDOW),
+            (k for k in kept if k.file == f.file and k.category == f.category and abs(k.line - f.line) <= DEDUPE_LINE_WINDOW),
             None,
         )
         if dup:
-            result.dropped.append(Dropped(f, f"与 {dup.file}:{dup.line} 重复"))
+            result.dropped.append(Dropped(f, f"与 {dup.file}:{dup.line} 重复", dup))
         else:
-            final.append(f)
-    final = _dedupe_across_lenses(llm, final, config, result, log, trace)
-    result.findings = [f for f in final if f.verdict != "plausible" or config.show_plausible]
-    result.hidden_plausible = [f for f in final if f.verdict == "plausible" and not config.show_plausible]
+            kept.append(f)
+    return kept
 
 
 def _dedupe_across_lenses(llm: LLMClient, findings: list[Finding], config: ReviewConfig, result: ReviewResult,
                           log: Logger, trace: Trace | None) -> list[Finding]:
     """Drop findings that repeat one from another lens. If the model call fails, keep them all."""
-    dupes, run = find_duplicates(llm, findings, strict_tools=config.strict_tools,
-                                 trace=trace.child(stage="dedupe") if trace else None)
+    try:
+        dupes, run = find_duplicates(llm, findings, strict_tools=config.strict_tools,
+                                     trace=trace.child(stage="dedupe") if trace else None)
+    except Exception as exc:
+        dupes, run = [], _crashed(exc)
     if run is None:
         return findings
     result.usage.add(run.usage)
@@ -336,7 +354,7 @@ def _dedupe_across_lenses(llm: LLMClient, findings: list[Finding], config: Revie
     for d in dupes:
         gone.add(id(d.dropped))
         reason = f"与 {d.kept.file}:{d.kept.line}（{d.kept.lens} 视角）是同一个问题"
-        result.dropped.append(Dropped(d.dropped, f"{reason}：{d.reason}" if d.reason else reason))
+        result.dropped.append(Dropped(d.dropped, f"{reason}：{d.reason}" if d.reason else reason, d.kept))
         d.kept.note = _join(d.kept.note, f"{d.dropped.lens} 视角也报告了这个问题")
     log(f"跨视角去重：合并 {len(dupes)} 条重复")
     return [f for f in findings if id(f) not in gone]
@@ -360,18 +378,21 @@ def _verify_all(
         draft = FindingDraft(**finding.model_dump(include=set(FindingDraft.model_fields)))
         # candidate = index in result.candidates (the reviewer's order)
         tagged = trace.child(stage="verifier", candidate=i, where=f"{finding.file}:{finding.line}") if trace else None
-        verdict, vres = verify(
-            llm,
-            read_tools,
-            context,
-            draft,
-            effort=config.effort,
-            max_turns=config.verifier_max_turns,
-            max_tokens=config.max_tokens,
-            strict_tools=config.strict_tools,
-            trace=tagged,
-            stop=stop,
-        )
+        try:
+            verdict, vres = verify(
+                llm,
+                read_tools,
+                context,
+                draft,
+                effort=config.effort,
+                max_turns=config.verifier_max_turns,
+                max_tokens=config.max_tokens,
+                strict_tools=config.strict_tools,
+                trace=tagged,
+                stop=stop,
+            )
+        except Exception as exc:
+            verdict, vres = None, _crashed(exc)
         return finding, verdict, vres
 
     for finding, verdict, vres in _parallel(one, max(1, config.verifier_concurrency), stop, range(total), candidates):
@@ -389,13 +410,29 @@ def _verify_all(
             result.dropped.append(Dropped(finding, "verifier 判定不成立"))
 
 
+def _crashed(exc: Exception) -> AgentResult:
+    """An agent run that raised instead of returning: a bug, or an error the LLM client does not turn into
+    an LLMError. It ends only its own lens, candidate or dedupe call, as a failed run does; the paid
+    results of the others are kept. The calls it made before raising are not counted in the usage."""
+    return AgentResult(status="error", error=f"{type(exc).__name__}: {exc}")
+
+
 def _parallel(fn: Callable[..., T], workers: int, stop: threading.Event, *items: Iterable) -> Iterator[T]:
     """``fn`` over ``items`` on ``workers`` threads, yielding results in order. When the wait ends early
-    (Ctrl-C, or a bug raising in ``fn``), ``stop`` tells the agents still running to end before their next
-    turn, and nothing waits for them: an interrupted review returns at once instead of after every lens."""
+    (Ctrl-C, or ``fn`` raising, whichever item it was), ``stop`` tells the agents still running to end
+    before their next turn, and nothing waits for them: an interrupted review returns at once instead of
+    after every lens. Their threads still finish their model call before the process can exit."""
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
-        yield from pool.map(fn, *items)
+        futures = [pool.submit(fn, *args) for args in zip(*items)]
+        index = {f: i for i, f in enumerate(futures)}
+        done: dict[int, T] = {}
+        n = 0
+        for future in as_completed(futures):
+            done[index[future]] = future.result()  # raises at once, not after the items before it
+            while n in done:
+                yield done.pop(n)
+                n += 1
     except BaseException:
         stop.set()
         raise

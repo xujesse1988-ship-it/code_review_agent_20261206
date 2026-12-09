@@ -43,15 +43,29 @@ def test_best_ranked_finding_is_kept():
         ("logic", "security", "同一个缺陷"), ("api_contract", "security", "同一个缺陷")]
 
 
-def test_bad_sets_are_ignored_and_same_lens_members_stay():
+def test_bad_sets_are_ignored():
     g1 = [make(10, "logic"), make(11, "security"), make(12, "logic")]
     g2 = [make(40, "logic"), make(41, "security")]
     by_id, group_of = ids_for([g1, g2])
     dupes = apply_sets(answer(["F1", "F4"],          # spans two groups: ignored
                               ["F2", "F9", " F2 "],  # unknown id and a repeat: one member left, ignored
-                              ["F1", "F2", "F3"]),   # F3 is from F1's lens: it stays
+                              ["F1", "F2", "F3"],    # F1 and F3 are one lens's separate findings: ignored
+                              ["F4", "F5"]),
                        by_id, group_of)
-    assert [(d.dropped.summary, d.kept.summary) for d in dupes] == [("security@11", "logic@10")]
+    assert [(d.dropped.summary, d.kept.summary) for d in dupes] == [("security@41", "logic@40")]
+
+
+def test_two_findings_of_one_lens_never_merge_into_another_lens():
+    # security ranks first, so merging the set would drop both of logic's findings into it
+    a, b, c = make(10, "logic", severity="pre_existing"), make(13, "security"), make(16, "logic", severity="pre_existing")
+    by_id, group_of = ids_for([[a, b, c]])
+    assert apply_sets(answer(["F1", "F2", "F3"]), by_id, group_of) == []
+    # nor through a chain: once logic@10 is in security@13's cluster, logic@16 cannot join it
+    dupes = apply_sets(answer(["F1", "F2"], ["F2", "F3"]), by_id, group_of)
+    assert [(d.dropped.summary, d.kept.summary) for d in dupes] == [("logic@10", "security@13")]
+    # a later set naming the dropped finding stands for its cluster too
+    dupes = apply_sets(answer(["F1", "F2"], ["F1", "F3"]), by_id, group_of)
+    assert [(d.dropped.summary, d.kept.summary) for d in dupes] == [("logic@10", "security@13")]
 
 
 def test_chains_end_at_one_survivor():

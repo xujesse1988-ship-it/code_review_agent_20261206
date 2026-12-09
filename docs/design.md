@@ -28,10 +28,10 @@ MVP 是一个本地 Python CLI：读当前仓库的 git diff，找出改动中�
 
 reviewer 负责尽量多找候选，verifier 负责筛掉误报：被判为 refuted 的候选不会出现在报告里。M1 只跑 logic 一个视角；M2（2026-12-08）起四个视角各由一个 reviewer 并行审查，`--lens` 可以只跑其中几个。
 
-四个视角会从不同角度报告同一个缺陷（例如 logic 说“越界读到 undefined”，security 说“越界读到别的租户的数据”），所以去重分两层，都在验证之后、只对没被驳回的发现做：
+四个视角会从不同角度报告同一个缺陷（例如 logic 说“越界读到 undefined”，security 说“越界读到别的租户的数据”），所以去重分两层，都在验证之后、只对没被驳回的发现做。不展示的 plausible 发现先放到一边，不参与去重：否则它可能因为严重程度更高被留下、顶掉同一位置已确认的那条，随后又被隐藏，这个缺陷就从报告里消失了。
 
 - 同一类别、同一文件、行号相差不超过 2 行的，代码直接去重（M1 就有）。
-- 来自不同视角、同一文件、行号相差不超过 5 行的，按位置连成组，交给一次 `low` 思考强度、没有读代码工具的模型调用，判断哪些说的是同一个缺陷；每组重复只留排序最靠前的一条（严重程度高、验证结论更确定的优先），在备注里写明哪个视角也报告了它。同一视角的两条发现不合并：reviewer 报成两条，就当作两个问题。这次调用失败时什么都不丢，报告里提示可能有重复。
+- 来自不同视角、同一文件、行号相差不超过 5 行的，按位置连成组，交给一次 `low` 思考强度、没有读代码工具的模型调用，判断哪些说的是同一个缺陷；每组重复只留排序最靠前的一条（严重程度高、验证结论更确定的优先），在备注里写明哪个视角也报告了它。同一视角的两条发现不合并，经由第三条或连续几组合并也不行：reviewer 报成两条，就当作两个问题；模型的回答把同一视角的两条归到一起时，这一组整个不合并。这次调用失败（包括代码出错）时什么都不丢，报告里提示可能有重复。
 
 实现上，文件和行号的校验提前到验证之前：文件不在 diff 里、行号超出文件范围的候选直接丢弃，不花 verifier 调用。“important 的行号要在改动附近”这条调级规则仍在验证之后执行。
 
@@ -165,7 +165,7 @@ M1 使用 DeepSeek 的 `deepseek-v4-pro`，通过 OpenAI Python SDK 调用（`ba
 - **异常结束**：检查 `finish_reason`，遇到 `length` 等异常值时该路记为“未完成”，不中断整次 review。
 - **上下文缓存**：DeepSeek 自动缓存相同前缀，无需配置。保持 `tools` 列表和 system prompt 固定，diff 放在第一条 user 消息里，让同一角色的请求（尤其是多个 verifier）共享“工具 + system + diff”前缀。四个视角的 reviewer 用同一份 system prompt 和工具列表，视角说明放在 diff 之后，所以它们也共享这段前缀；四个 reviewer 同时发出第一个请求时，这段前缀可能还没进缓存，要看 eval 里的命中率决定是否让其中一个先跑一轮。用 `usage.prompt_cache_hit_tokens` 和 `usage.prompt_cache_miss_tokens` 观察命中情况。
 - **并发**：用 `ThreadPoolExecutor` 并行跑 verifier。账号级并发上限为 Pro 500、Flash 2500，超出返回 429。
-- **错误处理**：OpenAI SDK 默认自动重试 2 次。按从具体到宽泛的顺序捕获 `openai.RateLimitError` → `openai.APIStatusError` → `openai.APIConnectionError`，单个 reviewer 或 verifier 失败只影响它自己那一路。
+- **错误处理**：OpenAI SDK 默认自动重试 2 次。按从具体到宽泛的顺序捕获 `openai.RateLimitError` → `openai.APIStatusError` → `openai.APIConnectionError`，单个 reviewer 或 verifier 失败只影响它自己那一路；代码 bug 或 LLMError 以外的异常也一样，记为该视角或该候选未完成，其他视角已付费的结果照常验证和展示。
 - **用量与成本**：累加每轮的 `usage`，报告末尾输出 token 数、缓存命中率、耗时和估算费用。Pro 高峰期每百万 token：缓存命中输入 $0.044、未命中输入 $1.32、输出 $3.96，低峰期半价（[价格页](https://api-docs.deepseek.com/quick_start/pricing)）。
 - **认证**：环境变量 `DEEPSEEK_API_KEY`；没设置时从当前目录的 `.env` 里读这一项（只读这一项，不把整个文件载入环境变量）。
 
