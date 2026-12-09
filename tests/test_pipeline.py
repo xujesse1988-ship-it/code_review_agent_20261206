@@ -40,11 +40,11 @@ def lens_of(messages: list[dict]) -> str:
 def responder(findings: list[dict], verdicts: dict | None = None, reviewer_error: Exception | None = None, *,
               lens_findings: dict[str, list[dict]] | None = None, duplicates: list[dict] | Exception | None = None,
               failing_lenses: tuple[str, ...] = LENS_NAMES):
-    """Every reviewer reads one file then submits: the logic lens ``findings``, the others their entry in
+    """Every reviewer reads one file then submits: the logic_api lens ``findings``, the other its entry in
     ``lens_findings`` (none by default). ``reviewer_error`` is raised by the ``failing_lenses``. The
     verifier answers by candidate line; the dedupe call submits ``duplicates`` (or raises it)."""
     verdicts = verdicts or {}
-    lens_findings = {"logic": findings, **(lens_findings or {})}
+    lens_findings = {"logic_api": findings, **(lens_findings or {})}
 
     def respond(messages, tools):
         if messages[0]["content"] == REVIEWER_SYSTEM:
@@ -104,11 +104,11 @@ def test_full_flow_checks_verifies_and_filters(repo: Path):
     }
     # Only the two candidates that passed the code checks were verified.
     assert sorted(candidate_of(c["messages"])["line"] for c in verifier_calls(llm)) == [3, 10]
-    # four lenses, two turns each, then two verifiers; no two lenses reported near each other, so no dedupe
+    # two lenses, two turns each, then two verifiers; no two lenses reported near each other, so no dedupe
     assert sorted(lens_of(c["messages"]) for c in reviewer_calls(llm)) == sorted(LENS_NAMES * 2)
-    assert result.usage.requests == 4 * 2 + 2 and not dedupe_calls(llm)
+    assert result.usage.requests == 2 * 2 + 2 and not dedupe_calls(llm)
     assert [(r.lens, r.status, r.turns, r.submitted) for r in result.reviewers] == [
-        ("logic", "ok", 2, 5), ("security", "ok", 2, 0), ("concurrency", "ok", 2, 0), ("api_contract", "ok", 2, 0)]
+        ("logic_api", "ok", 2, 5), ("security_concurrency", "ok", 2, 0)]
     assert (result.additions, result.deletions) == (1, 4)
 
 
@@ -165,9 +165,9 @@ def test_verifier_failure_keeps_finding_unverified(repo: Path):
 
 def test_reviewer_failure_is_reported(repo: Path):
     llm = FakeLLM(responder([], reviewer_error=LLMError("rate_limit", "slow down")))
-    result = run_review(repo, HEAD, llm, ReviewConfig(lenses=("logic",)))
+    result = run_review(repo, HEAD, llm, ReviewConfig(lenses=("logic_api",)))
     assert not result.reviewer_ok and result.findings == []
-    assert result.incomplete[0].stage == "reviewer:logic" and "slow down" in result.incomplete[0].error
+    assert result.incomplete[0].stage == "reviewer:logic_api" and "slow down" in result.incomplete[0].error
 
 
 def test_aborts_on_empty_or_oversized_diff(repo: Path):
@@ -211,17 +211,17 @@ def test_candidates_keep_reviewer_order_and_plausible_is_hidden(repo: Path):
 
 def test_verify_candidates_runs_only_the_verifier(repo: Path):
     llm = FakeLLM(responder([], verdicts={10: "refuted"}))
-    drafts = [(FindingDraft(**finding(10)), "logic"), (FindingDraft(**finding(3)), "logic")]
+    drafts = [(FindingDraft(**finding(10)), "logic_api"), (FindingDraft(**finding(3)), "logic_api")]
     result = verify_candidates(repo, HEAD, llm, ReviewConfig(), drafts)
     assert not reviewer_calls(llm) and len(verifier_calls(llm)) == 2
     assert [(f.line, f.verdict) for f in result.candidates] == [(10, "refuted"), (3, "confirmed")]
     assert [f.line for f in result.findings] == [3]
 
     with pytest.raises(ReviewAborted, match="不是这次 diff 里的有效位置"):
-        verify_candidates(repo, HEAD, llm, ReviewConfig(), [(FindingDraft(**finding(4, file="src/use.ts")), "logic")])
+        verify_candidates(repo, HEAD, llm, ReviewConfig(), [(FindingDraft(**finding(4, file="src/use.ts")), "logic_api")])
 
 
-SECURITY_AT_4 = {"security": [finding(4, summary="越界读取泄露相邻内存", category="security")]}
+SECURITY_AT_4 = {"security_concurrency": [finding(4, summary="越界读取泄露相邻内存", category="security")]}
 
 
 def test_lenses_review_in_parallel_and_repeats_across_lenses_are_merged(repo: Path):
@@ -229,67 +229,68 @@ def test_lenses_review_in_parallel_and_repeats_across_lenses_are_merged(repo: Pa
                             duplicates=[{"ids": ["F1", "F2"], "reason": "都是 i <= length 越界"}]))
     result = run_review(repo, HEAD, llm, ReviewConfig())
 
-    assert [(f.lens, f.category) for f in result.candidates] == [("logic", "logic"), ("security", "security")]
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic")]
-    assert result.findings[0].note == "security 视角也报告了这个问题"
+    assert [(f.lens, f.category) for f in result.candidates] == [("logic_api", "logic"), ("security_concurrency", "security")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api")]
+    assert result.findings[0].note == "security_concurrency 视角也报告了这个问题"
     assert [(d.finding.line, d.reason) for d in result.dropped] == [
-        (4, "与 src/calc.ts:3（logic 视角）是同一个问题：都是 i <= length 越界")]
+        (4, "与 src/calc.ts:3（logic_api 视角）是同一个问题：都是 i <= length 越界")]
     # one dedupe call, without read tools, showing the two findings under their ids
     (call,) = dedupe_calls(llm)
     assert [t["function"]["name"] for t in call["tools"]] == ["submit_duplicates"]
     assert call["effort"] == "low"
     user = call["messages"][1]["content"]
-    assert "[F1] src/calc.ts:3 · logic 视角 · logic\n问题：循环越界" in user
-    assert "[F2] src/calc.ts:4 · security 视角 · security\n问题：越界读取泄露相邻内存" in user
+    assert "[F1] src/calc.ts:3 · logic_api 视角 · logic\n问题：循环越界" in user
+    assert "[F2] src/calc.ts:4 · security_concurrency 视角 · security\n问题：越界读取泄露相邻内存" in user
 
 
 def test_nearby_findings_kept_when_dedupe_says_different_or_fails(repo: Path):
     llm = FakeLLM(responder([finding(3)], lens_findings=SECURITY_AT_4, duplicates=[]))
     result = run_review(repo, HEAD, llm, ReviewConfig())
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic"), (4, "security")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api"), (4, "security_concurrency")]
     assert len(dedupe_calls(llm)) == 1
 
     llm = FakeLLM(responder([finding(3)], lens_findings=SECURITY_AT_4, duplicates=LLMError("http_500", "boom")))
     result = run_review(repo, HEAD, llm, ReviewConfig())
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic"), (4, "security")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api"), (4, "security_concurrency")]
     assert [(i.stage, i.status) for i in result.incomplete] == [("dedupe", "error")]
     assert result.reviewer_ok  # a failed dedupe does not make the review incomplete
 
 
 def test_no_dedupe_call_within_one_lens_or_for_refuted_findings(repo: Path):
-    # logic 3 and 6 are one lens's separate findings; security 4 is refuted before dedupe
+    # logic_api 3 and 6 are one lens's separate findings; security_concurrency 4 is refuted before dedupe
     llm = FakeLLM(responder([finding(3), finding(6)], lens_findings=SECURITY_AT_4, verdicts={4: "refuted"}))
     result = run_review(repo, HEAD, llm, ReviewConfig())
     assert not dedupe_calls(llm)
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic"), (6, "logic")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api"), (6, "logic_api")]
 
 
 def test_one_failed_lens_makes_the_review_incomplete_but_keeps_the_others(repo: Path):
     llm = FakeLLM(responder([finding(3)], reviewer_error=LLMError("rate_limit", "slow down"),
-                            failing_lenses=("security",)))
+                            failing_lenses=("security_concurrency",)))
     result = run_review(repo, HEAD, llm, ReviewConfig())
     assert not result.reviewer_ok
-    assert [(i.stage, i.status) for i in result.incomplete] == [("reviewer:security", "error")]
+    assert [(i.stage, i.status) for i in result.incomplete] == [("reviewer:security_concurrency", "error")]
     assert [(f.line, f.verdict) for f in result.findings] == [(3, "confirmed")]
-    assert [(r.lens, r.status) for r in result.reviewers][:2] == [("logic", "ok"), ("security", "error")]
+    assert [(r.lens, r.status) for r in result.reviewers][:2] == [("logic_api", "ok"), ("security_concurrency", "error")]
 
 
 def test_chosen_lenses_only(repo: Path):
     llm = FakeLLM(responder([finding(3)], lens_findings=SECURITY_AT_4))
-    result = run_review(repo, HEAD, llm, ReviewConfig(lenses=("security",)))
-    assert {lens_of(c["messages"]) for c in reviewer_calls(llm)} == {"security"}
-    assert [(f.line, f.lens) for f in result.findings] == [(4, "security")]
-    for bad in ((), ("logic", "style"), ("logic", "logic")):
+    result = run_review(repo, HEAD, llm, ReviewConfig(lenses=("security_concurrency",)))
+    assert {lens_of(c["messages"]) for c in reviewer_calls(llm)} == {"security_concurrency"}
+    assert [(f.line, f.lens) for f in result.findings] == [(4, "security_concurrency")]
+    for bad in ((), ("logic_api", "style"), ("logic_api", "logic_api"), ("logic",)):  # logic: merged on 2026-12-09
         with pytest.raises(ReviewAborted, match="视角要从"):
             run_review(repo, HEAD, llm, ReviewConfig(lenses=bad))
 
 
 def test_verify_candidates_keeps_each_lens(repo: Path):
     llm = FakeLLM(responder([], duplicates=[{"ids": ["F1", "F2"], "reason": "同一个"}]))
-    drafts = [(FindingDraft(**finding(3)), "logic"), (FindingDraft(**finding(4, category="security")), "security")]
+    drafts = [(FindingDraft(**finding(3)), "logic_api"),
+              (FindingDraft(**finding(4, category="security")), "security_concurrency")]
     result = verify_candidates(repo, HEAD, llm, ReviewConfig(), drafts)
-    assert [(f.line, f.lens) for f in result.candidates] == [(3, "logic"), (4, "security")]
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic")]
+    assert [(f.line, f.lens) for f in result.candidates] == [(3, "logic_api"), (4, "security_concurrency")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api")]
     assert result.reviewers == [] and result.reviewer_ok
 
 
@@ -332,9 +333,9 @@ def test_parallel_yields_in_order():
 
 def test_a_crash_ends_only_its_own_lens_candidate_or_dedupe(repo: Path):
     # a bug, not an LLMError: run_agent lets it through
-    llm = FakeLLM(responder([finding(3)], reviewer_error=RuntimeError("bug"), failing_lenses=("security",)))
+    llm = FakeLLM(responder([finding(3)], reviewer_error=RuntimeError("bug"), failing_lenses=("security_concurrency",)))
     result = run_review(repo, HEAD, llm, ReviewConfig())
-    assert [(i.stage, i.status, i.error) for i in result.incomplete] == [("reviewer:security", "error", "RuntimeError: bug")]
+    assert [(i.stage, i.status, i.error) for i in result.incomplete] == [("reviewer:security_concurrency", "error", "RuntimeError: bug")]
     assert [(f.line, f.verdict) for f in result.findings] == [(3, "confirmed")]
 
     llm = FakeLLM(responder([finding(3), finding(10)], verdicts={3: RuntimeError("bug")}))
@@ -345,18 +346,18 @@ def test_a_crash_ends_only_its_own_lens_candidate_or_dedupe(repo: Path):
 
     llm = FakeLLM(responder([finding(3)], lens_findings=SECURITY_AT_4, duplicates=RuntimeError("bug")))
     result = run_review(repo, HEAD, llm, ReviewConfig())
-    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic"), (4, "security")]
+    assert [(f.line, f.lens) for f in result.findings] == [(3, "logic_api"), (4, "security_concurrency")]
     assert [(i.stage, i.status) for i in result.incomplete] == [("dedupe", "error")]
 
 
 def test_a_hidden_plausible_finding_never_stands_in_for_a_shown_one(repo: Path):
     # across lenses: the plausible one ranks first (important), so the dedupe would have kept it, then hidden it
     llm = FakeLLM(responder([finding(3)], verdicts={3: "plausible"},
-                            lens_findings={"security": [finding(4, severity="pre_existing", category="security")]},
+                            lens_findings={"security_concurrency": [finding(4, severity="pre_existing", category="security")]},
                             duplicates=[{"ids": ["F1", "F2"], "reason": "同一个"}]))
     result = run_review(repo, HEAD, llm, ReviewConfig())
-    assert [(f.line, f.lens) for f in result.findings] == [(4, "security")]
-    assert [(f.line, f.lens) for f in result.hidden_plausible] == [(3, "logic")]
+    assert [(f.line, f.lens) for f in result.findings] == [(4, "security_concurrency")]
+    assert [(f.line, f.lens) for f in result.hidden_plausible] == [(3, "logic_api")]
     assert not dedupe_calls(llm)  # one shown finding: nothing to compare it with
     # within one lens, by the code check
     llm = FakeLLM(responder([finding(3), finding(4, severity="pre_existing")], verdicts={3: "plausible"}))

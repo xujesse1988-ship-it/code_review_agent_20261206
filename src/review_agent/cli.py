@@ -54,7 +54,7 @@ def read_env_file_value(path: Path, name: str) -> str | None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="review",
-        description="审查 git diff 中的正确性问题：logic、security、concurrency、api_contract 四个视角并行（DeepSeek）。",
+        description="审查 git diff 中的正确性问题：logic_api（逻辑与接口约定）、security_concurrency（安全、并发与资源）两个视角并行（DeepSeek）。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例：\n"
@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  review main...HEAD         # 两个 ref 之间\n"
             "  review --commit a1b2c3d    # 单个提交\n"
             "  review main...HEAD --json  # 输出 JSON\n"
-            "  review --lens logic,security   # 只跑这两个视角\n"
+            "  review --lens logic_api         # 只跑逻辑与接口约定这个视角\n"
         ),
     )
     p.add_argument("range", nargs="?", help="要审查的范围，写成 A...B 或 A..B")
@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".", help="仓库路径，默认当前目录")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.add_argument("--lens", type=parse_lenses, default=LENS_NAMES, metavar="LENSES",
-                   help=f"只跑这些视角，逗号分隔；默认全部：{','.join(LENS_NAMES)}（concurrency 也查资源泄漏）")
+                   help=f"只跑这些视角，逗号分隔；默认全部：{','.join(LENS_NAMES)}")
     p.add_argument("--show-nits", action="store_true", help="同时展示 nit")
     p.add_argument("--show-plausible", action="store_true",
                    help="同时展示 verifier 判为“可能成立”的问题（成立与否取决于代码里确认不了的条件）")
@@ -91,7 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_lenses(text: str) -> tuple[str, ...]:
-    """``logic,security`` → ("logic", "security"); repeats are dropped, unknown names refused."""
+    """``logic_api,security_concurrency`` → ("logic_api", "security_concurrency"); repeats are dropped,
+    unknown names refused."""
     names = tuple(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
     unknown = [x for x in names if x not in LENS_NAMES]
     if unknown or not names:

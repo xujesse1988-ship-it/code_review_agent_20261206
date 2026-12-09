@@ -48,9 +48,10 @@ Results go to ``eval/results/<timestamp>.json``. The file is rewritten after eve
 ``--resume`` can finish an interrupted run (it reruns the reviews that did not finish). The
 report is compared with the latest earlier result of the same split, over the samples both have.
 
-``--lens`` picks the reviewer lenses (default: all four, as the CLI does). Each record keeps every
+``--lens`` picks the reviewer lenses (default: both, as the CLI does). Each record keeps every
 lens's turns and tool calls, and the report breaks candidates, precision and gold hits down by lens.
-Results from before the other lenses existed ran the logic lens alone.
+Results from before M2 ran the logic lens alone; those from 1e746c9 to 2026-12-09 could run four lenses
+(logic, security, concurrency, api_contract), since merged into two: logic_api and security_concurrency.
 
 Every run costs real API money and sends the samples' code to the DeepSeek API.
 """
@@ -959,11 +960,11 @@ def lens_report(lenses: dict[str, Any], configured: list[str]) -> list[str]:
     """The per-lens table, when more than one lens ran."""
     if len(configured) < 2 or not lenses:
         return []
-    lines = ["", "按视角：        候选  进报告  驳回  plausible  重复   精度      找到标准答案（独有）  轮数中位  用满轮数"]
+    lines = ["", "按视角：                候选  进报告  驳回  plausible  重复   精度      找到标准答案（独有）  轮数中位  用满轮数"]
     for lens, d in lenses.items():
         prec = _precision(d) if d["reported"] - d["unclear"] > 0 else "—"
         found = f"{d['bugs_hit']}（{d['bugs_only']}）"
-        lines.append(f"  {lens:<14}{d['candidates']:<6}{d['reported']:<8}{d['refuted']:<6}{d['plausible']:<11}"
+        lines.append(f"  {lens:<22}{d['candidates']:<6}{d['reported']:<8}{d['refuted']:<6}{d['plausible']:<11}"
                      f"{d['duplicate']:<7}{prec:<10}{found:<20}{_num(d['turns_median']):<10}{d['at_limit']}")
     lines += ["  （“重复”含被跨视角去重合并的；“找到”算进报告或被合并的发现命中的 bug）", ""]
     return lines
@@ -1119,12 +1120,12 @@ def label_problems(doc: dict[str, Any]) -> list[str]:
     return problems
 
 
-def prompt_hash(lenses: Iterable[str] = ("logic",)) -> str:
+def prompt_hash(lenses: Iterable[str] = LENS_NAMES) -> str:
     """Fingerprint of everything the model is told with these lenses, so results show when the prompts
-    changed. With the logic lens alone it is what it was before the other lenses (and dedupe) existed."""
+    changed. A lens that no longer exists (a re-verification of an older result names it) counts as null."""
     lenses = list(lenses)
     parts = [REVIEWER_SYSTEM, VERIFIER_SYSTEM,
-             json.dumps({k: LENSES[k] for k in lenses}, ensure_ascii=False, sort_keys=True), JUDGE_SYSTEM,
+             json.dumps({k: LENSES.get(k) for k in lenses}, ensure_ascii=False, sort_keys=True), JUDGE_SYSTEM,
              json.dumps([strict_schema(m) for m in (SubmitFindings, Verdict, Judgment)], ensure_ascii=False)]
     if len(lenses) > 1:
         parts += [DEDUPE_SYSTEM, json.dumps(strict_schema(SubmitDuplicates), ensure_ascii=False)]
@@ -1165,8 +1166,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--note", default="", help="记在结果里的备注，比如这次改了什么")
     p.add_argument("--model", default=os.environ.get("REVIEW_MODEL", DEFAULT_MODEL), help=f"默认 {DEFAULT_MODEL}")
     p.add_argument("--lens", type=parse_lenses, default=LENS_NAMES, metavar="LENSES",
-                   help=f"reviewer 的视角，逗号分隔；默认全部：{','.join(LENS_NAMES)}。"
-                        "和 M2 之前只有 logic 视角的结果比较时用 --lens logic")
+                   help=f"reviewer 的视角，逗号分隔；默认全部：{','.join(LENS_NAMES)}")
     p.add_argument("--effort", default="high", help="reviewer 和 verifier 的 reasoning_effort，默认 high")
     p.add_argument("--no-verify", action="store_true", help="跳过 verifier")
     p.add_argument("--no-judge", action="store_true", help="匹配只看位置，不调用模型判断是不是同一个缺陷")

@@ -1,6 +1,6 @@
 # review-agent
 
-本地代码审查 agent：读 git diff，找出改动中的正确性 bug。logic、security、concurrency（含资源泄漏）、api_contract 四个视角并行审查，每条候选再由 verifier 复核，模型用 DeepSeek（`deepseek-v4-pro`）。
+本地代码审查 agent：读 git diff，找出改动中的正确性 bug。logic_api（逻辑与边界、接口约定）和 security_concurrency（安全、并发与资源泄漏）两个视角并行审查，每条候选再由 verifier 复核，模型用 DeepSeek（`deepseek-v4-pro`）。
 
 设计文档：[docs/design.md](docs/design.md)
 
@@ -16,7 +16,7 @@ uv run review main...HEAD           # 两个 ref 之间
 uv run review --commit a1b2c3d      # 单个提交
 uv run review --repo ../other-repo  # 审查别的仓库
 uv run review --json                # 输出 JSON
-uv run review --lens logic,security # 只跑这几个视角（默认四个全跑）
+uv run review --lens logic_api      # 只跑这个视角（默认两个都跑）
 uv run review -v                    # 显示工具调用、被丢弃的候选和验证依据
 uv run review --show-plausible      # 同时展示 verifier 判为“可能成立”的问题（默认不展示）
 uv run review --log-file calls.jsonl  # 把每次模型调用记到文件里（格式见“跑评测”一节的调用日志）
@@ -67,7 +67,7 @@ uv run python -m eval.inject_bugs --repo /home/shaopeng/smash_mate
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --dry-run   # 先看要跑哪些、粗估费用
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --note "改了 X"
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --no-verify            # 对比 verifier 的作用
-uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --lens logic # 只跑 logic 视角，和 M2 之前的结果比较（默认四个视角全跑，费用约 4 倍）
+uv run python -m eval.run --repo /home/shaopeng/smash_mate --split train --limit 10 --lens logic_api # 只跑 logic_api 视角（默认两个视角都跑，费用约 2 倍）
 uv run python -m eval.run --repo /home/shaopeng/smash_mate --ids history-0daf0ba --repeat 3      # 同一个样本审查 3 次，看结果稳不稳
 uv run python -m eval.run --resume eval/results/<文件>.json   # 中断或有样本失败时继续
 uv run python -m eval.run --score eval/results/<文件>.json    # 人工判定后重新算分（不调用 API）

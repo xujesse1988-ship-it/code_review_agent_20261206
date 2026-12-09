@@ -87,8 +87,8 @@ class Script:
 
 
 def run(data: Path, out: Path, repo: Path, script: Script, *extra: str) -> int:
-    """Runs with the logic lens alone unless ``extra`` names lenses: Script answers every lens alike."""
-    lens = () if "--lens" in extra else ("--lens", "logic")
+    """Runs with the logic_api lens alone unless ``extra`` names lenses: Script answers every lens alike."""
+    lens = () if "--lens" in extra else ("--lens", "logic_api")
     return er.main(["--repo", str(repo), "--dataset", str(data), "--split", "all", "--out", str(out), *lens, *extra],
                    llm=FakeLLM(script))
 
@@ -114,7 +114,7 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
     # judged only pairs within 5 lines: history 3/fix1-1, 9/fix1-2, 13/fix1-2; injected 3/m1-1
     assert doc["metrics"]["judgments"] == {"same": 3, "different": 1}
     assert [r["id"] for r in doc["samples"]] == ["history-aaa", "clean-bbb", "injected-ccc"]
-    assert doc["config"]["prompt_hash"] == er.prompt_hash()
+    assert doc["config"]["prompt_hash"] == er.prompt_hash(["logic_api"])
     # every reviewer here makes one git_show call and submits on its second turn
     assert {(r["reviewer_status"], r["reviewer_turns"], r["reviewer_tool_calls"]) for r in doc["samples"]} == {
         ("ok", 2, 2)}
@@ -365,7 +365,7 @@ def test_reviewer_that_never_submits_is_a_failure(data: Path, repo: Path, tmp_pa
     assert doc["metrics"]["reviewer"]["completed"] == 2
     report = capsys.readouterr()
     assert "reviewer：完成 2/3，用满 4 轮仍未提交 1 个" in report.out
-    assert "clean-bbb：未完成（reviewer:logic max_turns 达到轮数上限 4，仍未提交），报告 0 条，reviewer 4 轮" in report.err
+    assert "clean-bbb：未完成（reviewer:logic_api max_turns 达到轮数上限 4，仍未提交），报告 0 条，reviewer 4 轮" in report.err
 
 
 def test_old_results_without_turns_still_score(data: Path, repo: Path, tmp_path: Path, capsys):
@@ -540,14 +540,14 @@ def test_a_dataset_dir_without_injected_runs_history_and_clean(data: Path, repo:
 
 
 class LensScript(Script):
-    """Logic reports as Script does; on the buggy commit security also reports line 4 (the line-3 bug, seen as a
-    security problem), which the dedupe call merges into logic's line 3. The other lenses report nothing."""
+    """logic_api reports as Script does; on the buggy commit security_concurrency reports line 4 (the line-3 bug,
+    seen as a security problem), which the dedupe call merges into logic_api's line 3."""
 
     def __call__(self, messages, tools):
         system, user = messages[0]["content"], messages[1]["content"]
-        if system == REVIEWER_SYSTEM and messages[-1]["role"] != "user" and lens_of(messages) != "logic":
+        if system == REVIEWER_SYSTEM and messages[-1]["role"] != "user" and lens_of(messages) != "logic_api":
             found = []
-            if lens_of(messages) == "security" and "i <= items.length" in user:
+            if lens_of(messages) == "security_concurrency" and "i <= items.length" in user:
                 found = [{**finding(4, "越界读到相邻数据"), "category": "security"}]
             return tool_turn(("submit_findings", {"findings": found}))
         if system == DEDUPE_SYSTEM:
@@ -565,34 +565,34 @@ def test_all_lenses(data: Path, repo: Path, tmp_path: Path, capsys):
                     "--ids", "history-aaa"], llm=FakeLLM(script)) == er.EXIT_OK
     doc = json.loads(out.read_text())
     assert doc["config"]["lenses"] == list(LENS_NAMES)
-    assert doc["config"]["prompt_hash"] == er.prompt_hash(LENS_NAMES) != er.prompt_hash()
+    assert doc["config"]["prompt_hash"] == er.prompt_hash(LENS_NAMES) == er.prompt_hash() != er.prompt_hash(["logic_api"])
     (rec,) = doc["samples"]
     assert [(x["lens"], x["status"], x["turns"], x["submitted"]) for x in rec["reviewer_lenses"]] == [
-        ("logic", "ok", 2, 3), ("security", "ok", 2, 1), ("concurrency", "ok", 2, 0), ("api_contract", "ok", 2, 0)]
+        ("logic_api", "ok", 2, 3), ("security_concurrency", "ok", 2, 1)]
     assert {c["lens"] for c in rec["reviewer_calls"]} == set(LENS_NAMES)
     assert [(f["line"], f["lens"], f["stage"], f["kept"]) for f in rec["findings"]] == [
-        (3, "logic", "reported", None), (9, "logic", "refuted", None), (13, "logic", "reported", None),
-        (4, "security", "duplicate", 0)]
-    assert "[F2] src/calc.ts:4 · security 视角 · security" in script.dedupe
+        (3, "logic_api", "reported", None), (9, "logic_api", "refuted", None), (13, "logic_api", "reported", None),
+        (4, "security_concurrency", "duplicate", 0)]
+    assert "[F2] src/calc.ts:4 · security_concurrency 视角 · security" in script.dedupe
 
     lenses = doc["metrics"]["lenses"]
-    assert list(lenses) == ["logic", "security", "concurrency", "api_contract"]
-    assert {k: lenses["logic"][k] for k in ("candidates", "reported", "refuted", "real", "unknown", "bugs_hit",
+    assert list(lenses) == ["logic_api", "security_concurrency"]
+    assert {k: lenses["logic_api"][k] for k in ("candidates", "reported", "refuted", "real", "unknown", "bugs_hit",
                                             "bugs_only", "turns_median")} == {
         "candidates": 3, "reported": 2, "refuted": 1, "real": 1, "unknown": 1, "bugs_hit": 1, "bugs_only": 0,
         "turns_median": 2}
-    # security's finding was merged into logic's: it found fix1-1 too, so neither has it alone
-    assert (lenses["security"]["duplicate"], lenses["security"]["bugs_hit"], lenses["security"]["bugs_only"]) == (1, 1, 0)
-    assert lenses["concurrency"]["candidates"] == 0
+    # security_concurrency's finding was merged into logic_api's: it found fix1-1 too, so neither has it alone
+    sec = lenses["security_concurrency"]
+    assert (sec["candidates"], sec["duplicate"], sec["bugs_hit"], sec["bugs_only"]) == (1, 1, 1, 0)
     report = capsys.readouterr().out
-    assert "视角 logic、security、concurrency、api_contract" in report
-    assert re.search(r"\n  security\s+1\s+0\s+0\s+0\s+1\s+—\s+1（0）", report)
+    assert "视角 logic_api、security_concurrency" in report
+    assert re.search(r"\n  security_concurrency\s+1\s+0\s+0\s+0\s+1\s+—\s+1（0）", report)
 
-    # a later run with the logic lens alone lists the change in the comparison
+    # a later run with the logic_api lens alone lists the change in the comparison
     doc["started"] = "2000-01-01T00:00:00+00:00"
     out.write_text(json.dumps(doc, ensure_ascii=False))
     run(data, tmp_path / "results" / "r2.json", repo, Script(), "--ids", "history-aaa")
-    assert "lenses ['logic', 'security', 'concurrency', 'api_contract'] → ['logic']" in capsys.readouterr().out
+    assert "lenses ['logic_api', 'security_concurrency'] → ['logic_api']" in capsys.readouterr().out
     # the same lenses in another order are no change
     prev = {"config": {**doc["config"], "lenses": list(reversed(LENS_NAMES))}, "samples": doc["samples"]}
     assert not any("配置变化" in line for line in er.compare(doc, prev, out))
@@ -619,11 +619,11 @@ def test_a_repeat_counts_for_the_finding_kept_in_its_place():
 
 
 class ErrorAndStall(Script):
-    """logic fails at once; security keeps reading and never submits."""
+    """logic_api fails at once; security_concurrency keeps reading and never submits."""
 
     def __call__(self, messages, tools):
         if messages[0]["content"] == REVIEWER_SYSTEM:
-            if lens_of(messages) == "logic":
+            if lens_of(messages) == "logic_api":
                 raise LLMError("rate_limit", "slow down")
             return tool_turn(("read_file", {"path": "src/calc.ts"}))
         return super().__call__(messages, tools)
@@ -634,9 +634,9 @@ def test_a_lens_out_of_turns_counts_even_after_another_failed(data: Path, repo: 
     out = tmp_path / "results" / "r1.json"
     real = er.ReviewConfig
     monkeypatch.setattr(er, "ReviewConfig", lambda **kw: real(**{"reviewer_max_turns": 3, **kw}))
-    run(data, out, repo, ErrorAndStall(), "--lens", "logic,security", "--ids", "history-aaa")
+    run(data, out, repo, ErrorAndStall(), "--lens", "logic_api,security_concurrency", "--ids", "history-aaa")
     doc = json.loads(out.read_text())
     (rec,) = doc["samples"]
-    assert [(x["lens"], x["status"]) for x in rec["reviewer_lenses"]] == [("logic", "error"), ("security", "max_turns")]
+    assert [(x["lens"], x["status"]) for x in rec["reviewer_lenses"]] == [("logic_api", "error"), ("security_concurrency", "max_turns")]
     assert rec["reviewer_status"] == "max_turns"
     assert doc["metrics"]["reviewer"]["at_limit"] == 1

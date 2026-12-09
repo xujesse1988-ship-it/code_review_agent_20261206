@@ -57,9 +57,9 @@ def test_json_output(repo: Path, use_fake, capsys):
     assert [(f["line"], f["severity"], f["verdict"]) for f in data["hidden_plausible"]] == [
         (14, "pre_existing", "plausible")]
     assert data["scope"]["files"] == ["src/calc.ts"]
-    assert data["usage"]["requests"] == 4 * 2 + 2  # four lenses, two verifiers
+    assert data["usage"]["requests"] == 2 * 2 + 2  # two lenses, two verifiers
     assert [(x["lens"], x["status"], x["submitted"]) for x in data["lenses"]] == [
-        ("logic", "ok", 2), ("security", "ok", 0), ("concurrency", "ok", 0), ("api_contract", "ok", 0)]
+        ("logic_api", "ok", 2), ("security_concurrency", "ok", 0)]
 
 
 def test_log_file_records_every_request(repo: Path, use_fake, tmp_path: Path, capsys):
@@ -68,7 +68,7 @@ def test_log_file_records_every_request(repo: Path, use_fake, tmp_path: Path, ca
     assert cli.main(["--repo", str(repo), "--commit", "HEAD", "--json", "-q", "--log-file", str(log)]) == 1
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(calls) == len(llm.calls) == json.loads(capsys.readouterr().out)["usage"]["requests"]
-    assert sorted(c["stage"] for c in calls) == ["reviewer"] * 8 + ["verifier"]
+    assert sorted(c["stage"] for c in calls) == ["reviewer"] * 4 + ["verifier"]
 
 
 def test_unwritable_log_file_stops_before_any_call(repo: Path, use_fake, tmp_path: Path, capsys):
@@ -158,13 +158,13 @@ def test_read_env_file_value(tmp_path: Path, content: str, expected):
 
 def test_lens_option(repo: Path, use_fake, capsys):
     llm = use_fake(responder([finding(3)]))
-    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--json", "--lens", "security, logic,security"]) == 1
+    assert cli.main(["--repo", str(repo), "--commit", "HEAD", "-q", "--json", "--lens", "security_concurrency, logic_api,security_concurrency"]) == 1
     data = json.loads(capsys.readouterr().out)
-    assert [x["lens"] for x in data["lenses"]] == ["security", "logic"]
+    assert [x["lens"] for x in data["lenses"]] == ["security_concurrency", "logic_api"]
     assert len(llm.calls) == 2 * 2 + 1
 
     with pytest.raises(SystemExit) as exc:
-        cli.main(["--repo", str(repo), "--commit", "HEAD", "--lens", "logic,style"])
+        cli.main(["--repo", str(repo), "--commit", "HEAD", "--lens", "logic_api,style"])
     assert exc.value.code == 2 and "没有视角 style" in capsys.readouterr().err
 
 
