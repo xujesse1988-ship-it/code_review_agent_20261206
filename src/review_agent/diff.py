@@ -1,7 +1,7 @@
-"""Get a git diff, parse it, filter it, and render it for the model.
+"""获取 git diff、解析结构、过滤噪音文件、脱敏密钥，并渲染为模型易读的格式。
 
-The rendered diff carries the new-file line number on every context and added line,
-so the model can cite ``file:line`` without counting lines inside hunks itself.
+渲染后的 diff 会在每行上下文和新增行左侧标注新版本文件中的行号，
+使模型无需在 hunk 内手动数行即可直接准确引用 ``file:line``。
 """
 
 from __future__ import annotations
@@ -13,29 +13,35 @@ from typing import Literal
 
 from .repo import GitError, Snapshot, check_rev, resolve_commit, run_git
 
+# 生成 diff 时统一附加的 git 参数：关闭着色、禁用外部 diff 工具、保留 3 行上下文、开启重命名检测
 DIFF_ARGS = ["--no-color", "--no-ext-diff", "-U3", "--find-renames"]
 
 
-# -- what to review ------------------------------------------------------------------------------
+# -- 审查范围定义与获取 --------------------------------------------------------------------------
 
 
 @dataclass
 class DiffSpec:
-    kind: Literal["worktree", "staged", "range", "commit"]
-    range: str | None = None  # "A...B" or "A..B"
-    commit: str | None = None
-    paths: list[str] = field(default_factory=list)
+    """描述要审查的 git 改动范围规格。"""
+
+    kind: Literal["worktree", "staged", "range", "commit"]  # 改动来源类型
+    range: str | None = None  # 提交区间表达式，格式为 "A...B" 或 "A..B"
+    commit: str | None = None  # 单个提交的 revision（仅 kind == "commit" 时使用）
+    paths: list[str] = field(default_factory=list)  # 限定审查的路径前缀列表，空列表表示全仓库
 
 
 @dataclass
 class RawDiff:
-    text: str
-    snapshot: Snapshot
-    description: str
-    commit_message: str = ""
+    """从 git 读取的原始 diff 文本及其关联的快照与提交信息。"""
+
+    text: str  # 原始 unified diff 文本
+    snapshot: Snapshot  # 对应的仓库快照（供后续只读工具绑定同一版本）
+    description: str  # 审查范围的人类可读描述
+    commit_message: str = ""  # 关联的提交说明（工作区/暂存区审查时为空）
 
 
 def get_diff(root: Path, spec: DiffSpec) -> RawDiff:
+    """根据 ``DiffSpec`` 从仓库执行 git diff/show，返回原始 diff 及对应的代码快照。"""
     pathspec = ["--", *spec.paths] if spec.paths else []
     if spec.kind == "worktree":
         text = run_git(root, ["diff", *DIFF_ARGS, "HEAD", *pathspec])
@@ -59,6 +65,7 @@ def get_diff(root: Path, spec: DiffSpec) -> RawDiff:
 
 
 def _split_range(value: str) -> tuple[str, str, str]:
+    """拆分 ``A...B`` 或 ``A..B`` 区间字符串，并校验两侧 revision 合法性。"""
     for sep in ("...", ".."):
         if sep in value:
             base, head = value.split(sep, 1)
@@ -69,49 +76,58 @@ def _split_range(value: str) -> tuple[str, str, str]:
     raise GitError(f"范围必须写成 A...B 或 A..B：{value!r}")
 
 
-# -- parsing --------------------------------------------------------------------------------------
+# -- diff 解析 ------------------------------------------------------------------------------------
 
 
 @dataclass
 class DiffLine:
-    tag: Literal[" ", "+", "-"]
-    old_no: int | None
-    new_no: int | None
-    text: str
+    """diff hunk 中的单行内容及其在新旧文件中的行号映射。"""
+
+    tag: Literal[" ", "+", "-"]  # 行前缀标记：空格为上下文，+ 为新增，- 为删除
+    old_no: int | None  # 在旧文件里的行号（新增行为 None）
+    new_no: int | None  # 在新文件里的行号（删除行为 None）
+    text: str  # 去掉前缀标记后的行正文
 
 
 @dataclass
 class Hunk:
-    old_start: int
-    old_count: int
-    new_start: int
-    new_count: int
-    header: str
-    lines: list[DiffLine] = field(default_factory=list)
+    """单个连续修改块（以 ``@@ ... @@`` 开头）。"""
+
+    old_start: int  # 旧文件起始行号
+    old_count: int  # 旧文件覆盖行数
+    new_start: int  # 新文件起始行号
+    new_count: int  # 新文件覆盖行数
+    header: str  # ``@@`` 之后的上下文函数签名提示
+    lines: list[DiffLine] = field(default_factory=list)  # 该 hunk 包含的所有 diff 行
 
 
 @dataclass
 class FileDiff:
-    path: str  # path in the new version (the old path for a deleted file)
-    old_path: str
-    status: Literal["added", "deleted", "modified", "renamed"]
-    is_binary: bool = False
-    hunks: list[Hunk] = field(default_factory=list)
+    """单个文件在本次 diff 中的完整解析结果。"""
+
+    path: str  # 新版本中的文件路径（若文件被删除，则为原路径）
+    old_path: str  # 旧版本中的文件路径
+    status: Literal["added", "deleted", "modified", "renamed"]  # 文件变更状态
+    is_binary: bool = False  # 是否为二进制文件
+    hunks: list[Hunk] = field(default_factory=list)  # 文件包含的所有 hunk 列表
 
     @property
     def additions(self) -> int:
+        """统计该文件的新增行数。"""
         return sum(1 for h in self.hunks for ln in h.lines if ln.tag == "+")
 
     @property
     def deletions(self) -> int:
+        """统计该文件的删除行数。"""
         return sum(1 for h in self.hunks for ln in h.lines if ln.tag == "-")
 
     @property
     def added_lines(self) -> set[int]:
+        """返回所有新增行在新版本文件中的行号集合。"""
         return {ln.new_no for h in self.hunks for ln in h.lines if ln.tag == "+" and ln.new_no is not None}
 
     def near_change(self, line: int, slack: int = 3) -> bool:
-        """True if ``line`` (new-file numbering) is within ``slack`` lines of an added or removed line."""
+        """判断新文件行号 ``line`` 是否落在任意新增行或删除锚点行的 ``slack`` 行容差范围内。"""
         for h in self.hunks:
             for ln in h.lines:
                 if ln.tag == "+" and ln.new_no is not None and abs(ln.new_no - line) <= slack:
@@ -124,7 +140,7 @@ class FileDiff:
 
 
 def _new_anchor(hunk: Hunk, removed: DiffLine) -> int:
-    """New-file line next to a removed line: the next line that exists in the new file."""
+    """计算被删除行 ``removed`` 在新文件中的位置锚点：取其后最近一个在新文件中存在的行号。"""
     seen = False
     for ln in hunk.lines:
         if ln is removed:
@@ -132,19 +148,21 @@ def _new_anchor(hunk: Hunk, removed: DiffLine) -> int:
             continue
         if seen and ln.new_no is not None:
             return ln.new_no
+    # 若删除发生在 hunk 末尾且之后没有保留行，则回落到 hunk 新范围的最后一行
     return hunk.new_start + max(hunk.new_count - 1, 0)
 
 
+# 匹配 unified diff 的 hunk 头行：@@ -old_start[,old_count] +new_start[,new_count] @@[header]
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 
-
+# git C 风格路径引号内可能出现的转义序列映射（开启 core.quotePath=false 时仅会出现这 4 种）
 _UNESCAPE = {'\\"': '"', "\\\\": "\\", "\\t": "\t", "\\n": "\n"}
 
 
 def _strip_prefix(path: str) -> str:
-    """Drop git's a/ b/ prefix and C-style quoting (with core.quotePath=false only \\" \\\\ \\t \\n occur)."""
+    """去除 git diff 头部路径中的 ``a/``、``b/`` 前缀以及 C 风格引号转义。"""
     path = path.rstrip("\n")
-    if path.endswith("\t"):  # git appends a tab after names that contain spaces
+    if path.endswith("\t"):  # 路径包含空格时，git 会在 ---/+++ 行的路径末尾附加一个制表符
         path = path[:-1]
     if len(path) >= 2 and path.startswith('"') and path.endswith('"'):
         path = re.sub(r'\\["\\tn]', lambda m: _UNESCAPE[m.group(0)], path[1:-1])
@@ -154,6 +172,7 @@ def _strip_prefix(path: str) -> str:
 
 
 def parse_diff(text: str) -> list[FileDiff]:
+    """将 unified diff 文本解析为按文件组织的 ``FileDiff`` 列表，并计算每行的精确行号。"""
     files: list[FileDiff] = []
     current: FileDiff | None = None
     hunk: Hunk | None = None
@@ -169,6 +188,7 @@ def parse_diff(text: str) -> list[FileDiff]:
             continue
         if current is None:
             continue
+        # 尚未进入首个 hunk 前，解析文件级元信息（新增/删除/重命名/二进制/路径）
         if hunk is None:
             if raw.startswith("new file mode"):
                 current.status = "added"
@@ -201,6 +221,7 @@ def parse_diff(text: str) -> list[FileDiff]:
             current.hunks.append(hunk)
             old_no, new_no = hunk.old_start, hunk.new_start
             continue
+        # 忽略 hunk 之外的行以及 "\ No newline at end of file" 提示行
         if hunk is None or not raw or raw.startswith("\\"):
             continue
         tag, body = raw[0], raw[1:]
@@ -217,8 +238,9 @@ def parse_diff(text: str) -> list[FileDiff]:
     return files
 
 
-# -- filtering ------------------------------------------------------------------------------------
+# -- 文件过滤 --------------------------------------------------------------------------------------
 
+# 跳过审查的包管理锁文件、第三方/构建目录及压缩/生成/静态资源后缀
 _LOCKFILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Pipfile.lock",
     "Cargo.lock", "go.sum", "composer.lock", "Gemfile.lock", "bun.lockb",
@@ -228,6 +250,7 @@ _SKIP_SUFFIXES = (".min.js", ".min.css", ".map", ".snap", ".lock", ".svg", ".png
 
 
 def skip_reason(f: FileDiff) -> str | None:
+    """判断文件是否应跳过代码审查；需跳过则返回中文原因，否则返回 None。"""
     p = PurePosixPath(f.path)
     if f.is_binary:
         return "二进制文件"
@@ -242,8 +265,9 @@ def skip_reason(f: FileDiff) -> str | None:
     return None
 
 
-# -- secrets --------------------------------------------------------------------------------------
+# -- 敏感信息脱敏 ----------------------------------------------------------------------------------
 
+# 常见私钥块及主流平台 API 令牌正则（整段替换为 [REDACTED]）
 _SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[^\n]*"),
@@ -252,12 +276,14 @@ _SECRET_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),
 ]
+# 匹配赋值给敏感变量名（api_key/secret/token/password 等）的字符串字面量，仅对值部分打码
 _ASSIGNED_SECRET = re.compile(
     r"""(?i)\b((?:api[_-]?key|secret|token|passwd|password|access[_-]?key|private[_-]?key)\w*["']?\s*[:=]\s*["'])([^"'\s]{8,})(["'])"""
 )
 
 
 def redact_secrets(text: str) -> tuple[str, int]:
+    """对文本中的疑似密钥与凭据进行脱敏替换，返回 ``(脱敏后文本, 替换总次数)``。"""
     count = 0
     for pat in _SECRET_PATTERNS:
         text, n = pat.subn("[REDACTED]", text)
@@ -266,13 +292,14 @@ def redact_secrets(text: str) -> tuple[str, int]:
     return text, count + n
 
 
-# -- rendering ------------------------------------------------------------------------------------
+# -- 模型视图渲染 ----------------------------------------------------------------------------------
 
+# 文件状态对应的中文展示标签
 _STATUS_LABEL = {"added": "新增", "deleted": "删除", "modified": "修改", "renamed": "重命名"}
 
 
 def render_for_model(files: list[FileDiff]) -> str:
-    """Render files as text with new-file line numbers on the left of each line."""
+    """将过滤后的 ``FileDiff`` 列表渲染为带左侧新文件行号的文本，供模型直接引用行号。"""
     out: list[str] = []
     for f in files:
         label = _STATUS_LABEL[f.status]

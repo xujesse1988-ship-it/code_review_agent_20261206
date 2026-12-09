@@ -1,4 +1,4 @@
-"""One reviewer: a single lens over the whole diff, producing candidate findings."""
+"""单个 reviewer：针对指定视角审查完整 diff，产出候选缺陷草稿列表。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ def review(
     trace: Trace | None = None,
     stop: threading.Event | None = None,
 ) -> tuple[list[FindingDraft], AgentResult]:
+    """在单一审查视角下运行 reviewer agent，返回提交的候选草稿列表与完整运行结果。"""
+    # 组装系统提示词、共享上下文 + 视角指令，以及只读工具 + 提交工具
     spec = AgentSpec(
         system=REVIEWER_SYSTEM,
         user=reviewer_user_message(context, lens),
@@ -40,5 +42,6 @@ def review(
         nudge=REVIEWER_NUDGE,
     )
     result = run_agent(llm, spec, log, trace)
+    # 仅当模型成功调用 submit_findings 时提取结果，未提交则返回空列表
     drafts = result.output.findings if isinstance(result.output, SubmitFindings) else []
     return drafts, result

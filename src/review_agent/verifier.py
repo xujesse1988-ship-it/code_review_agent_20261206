@@ -1,4 +1,4 @@
-"""One verifier: tries to refute a single candidate finding."""
+"""单个 verifier：针对一条候选缺陷尝试追踪证据并反驳或确认。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ def verify(
     trace: Trace | None = None,
     stop: threading.Event | None = None,
 ) -> tuple[Verdict | None, AgentResult]:
+    """运行 verifier agent 核实单条候选缺陷，返回 ``(判定结果, 运行结果)``；未完成验证时判定为 None。"""
+    # 组装复核提示词、候选详情以及只读工具 + submit_verdict 工具
     spec = AgentSpec(
         system=VERIFIER_SYSTEM,
         user=verifier_user_message(context, candidate),
@@ -40,5 +42,6 @@ def verify(
         nudge=VERIFIER_NUDGE,
     )
     result = run_agent(llm, spec, log, trace)
+    # 仅当模型成功提交 Verdict 时返回判定对象，超轮数或报错时为 None
     verdict = result.output if isinstance(result.output, Verdict) else None
     return verdict, result

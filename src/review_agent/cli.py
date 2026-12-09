@@ -1,7 +1,9 @@
-"""Command line entry point: ``review``.
+"""命令行入口：``review``。
 
-Exit codes: 0 = no important findings, 1 = important findings, 2 = the review could not
-run or did not finish (bad arguments, git error, diff too large, model error).
+进程退出码约定：
+- ``0``：未发现 ``important`` 级别的问题；
+- ``1``：存在至少一条 ``important`` 级别的问题；
+- ``2``：审查未能启动或未正常完成（参数错误、git 错误、diff 过大、模型异常或被中断）。
 """
 
 from __future__ import annotations
@@ -20,16 +22,18 @@ from .prompts import LENS_NAMES
 from .repo import GitError, repo_root
 from .report import render_text, to_json
 
+# CLI 退出码常量：无重要问题 / 发现重要问题 / 执行错误或中断
 EXIT_OK, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
 
+# 读取 DeepSeek API 密钥使用的环境变量名
 API_KEY_VAR = "DEEPSEEK_API_KEY"
 
 
 def read_env_file_value(path: Path, name: str) -> str | None:
-    """Return ``name`` from a dotenv-style file, or None.
+    """从 dotenv 风格的文件中提取单个指定变量 ``name`` 的值，不存在或不可读则返回 None。
 
-    Only this one variable is read. Loading the whole file into the environment would let
-    a ``.env`` in an untrusted checkout set things like ``HTTPS_PROXY`` for our requests.
+    仅读取目标变量而非将整个文件导入进程环境变量，因为不可信仓库的 ``.env`` 文件
+    可能包含 ``HTTPS_PROXY`` 等配置，进而劫持本工具发往模型 API 的请求。
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -43,6 +47,7 @@ def read_env_file_value(path: Path, name: str) -> str | None:
         if not sep or key.strip() != name:
             continue
         value = value.strip()
+        # 去掉成对包裹的单/双引号，或剥离无引号值尾部附带的行内注释
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         elif " #" in value:
@@ -52,6 +57,7 @@ def read_env_file_value(path: Path, name: str) -> str | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构建 ``review`` 命令的参数解析器。"""
     p = argparse.ArgumentParser(
         prog="review",
         description="审查 git diff 中的正确性问题：logic_api（逻辑与接口约定）、security_concurrency（安全、并发与资源）两个视角并行（DeepSeek）。",
@@ -91,8 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_lenses(text: str) -> tuple[str, ...]:
-    """``logic_api,security_concurrency`` → ("logic_api", "security_concurrency"); repeats are dropped,
-    unknown names refused."""
+    """解析逗号分隔的审查视角字符串，自动去重并校验名称合法性。
+
+    例如 ``logic_api,security_concurrency`` → ``("logic_api", "security_concurrency")``。
+    """
     names = tuple(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
     unknown = [x for x in names if x not in LENS_NAMES]
     if unknown or not names:
@@ -101,6 +109,7 @@ def parse_lenses(text: str) -> tuple[str, ...]:
 
 
 def spec_from_args(args: argparse.Namespace) -> DiffSpec:
+    """将解析后的 CLI 参数转换为对应的 ``DiffSpec``；同时指定多种范围时抛出 ``ValueError``。"""
     chosen = sum(bool(x) for x in (args.range, args.staged, args.commit))
     if chosen > 1:
         raise ValueError("范围、--staged、--commit 只能选一个")
@@ -114,6 +123,7 @@ def spec_from_args(args: argparse.Namespace) -> DiffSpec:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 主入口：解析参数、初始化客户端与调用日志、运行审查并按约定返回退出码。"""
     args = build_parser().parse_args(argv)
 
     def log(msg: str) -> None:
@@ -127,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spec = spec_from_args(args)
         root = repo_root(Path(args.repo))
+        # 若环境变量未设置 API Key，仅从当前工作目录的 .env 按需读取该变量
         if not os.environ.get(API_KEY_VAR):
             key = read_env_file_value(Path.cwd() / ".env", API_KEY_VAR)
             if key:
@@ -167,8 +178,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"警告：调用日志写到一半失败，之后的调用没有记录：{calls.failure}", file=sys.stderr)
     if interrupted:
         print("已中断", file=sys.stderr, flush=True)
-        # Agents still waiting on a model reply are told to stop but not waited for. A normal exit would
-        # join their threads, which can take as long as the reply (minutes at high effort).
+        # 仍在等待模型响应的工作线程已被通知停止，但不会被阻塞等待；正常 return 会触发 Python
+        # 退出时 join 线程池非守护线程，而在高推理强度下单次等待可能长达数分钟，因此直接 os._exit。
         os._exit(EXIT_ERROR)
 
     if args.json:

@@ -1,11 +1,10 @@
-"""Cross-lens dedupe: two lenses may report one defect at nearly the same place.
+"""跨视角去重：不同视角可能在代码相近位置报告同一个底层缺陷。
 
-Code picks the candidates: findings from different lenses in the same file, at most
-``CROSS_LENS_WINDOW`` lines apart, linked into groups. One low-effort model call without
-read tools says which of them describe the same defect; code keeps the best-ranked finding
-of each such set and drops the rest. Two findings from the same lens never end up merged into
-one, not even through a third finding or a chain of sets: the reviewer reported them as
-separate problems (same-lens repeats are the pipeline's own code check).
+首先由纯代码筛选待判重分组：同一文件中来自不同视角、且行号间距不超过
+``CROSS_LENS_WINDOW`` 的问题会被连通聚成一组。随后仅发起一次低推理强度、无只读工具的
+大模型调用，判断组内哪些问题描述同一缺陷；代码会保留每个重复簇中排序优先级最高的那条，
+并丢弃其余条目。同一视角产出的两条问题永远不会被合并（即便通过第三方问题或传递链也不行），
+因为同一 reviewer 已将它们作为独立问题报告（同视角重复由流水线的纯代码近邻检查处理）。
 """
 
 from __future__ import annotations
@@ -19,25 +18,34 @@ from .models import Finding, SubmitDuplicates
 from .prompts import DEDUPE_NUDGE, DEDUPE_SYSTEM, dedupe_user_message
 from .tools import SUBMIT_DUPLICATES, SUBMIT_DUPLICATES_TOOL, ToolRegistry
 
-CROSS_LENS_WINDOW = 5  # the same window the eval uses to pair a finding with a gold bug
+# 判定不同视角问题“位置相近”的最大行号差（与评测集匹配 gold bug 的窗口保持一致）
+CROSS_LENS_WINDOW = 5
+# 跨视角去重仅比对文字描述，使用低推理强度即可
 DEDUPE_EFFORT = "low"
-DEDUPE_MAX_TURNS = 2  # one answer, plus one reminder if it forgets to submit
+# 最多 2 轮：首轮直接提交，若忘记调用提交工具则再催促 1 轮
+DEDUPE_MAX_TURNS = 2
+# 去重响应单次最大输出 token 数
 DEDUPE_MAX_TOKENS = 8_000
 
 
 @dataclass
 class Duplicate:
-    dropped: Finding
-    kept: Finding
-    reason: str
+    """跨视角去重识别出的一条重复关系记录。"""
+
+    dropped: Finding  # 被合并丢弃的问题
+    kept: Finding  # 最终保留的代表问题
+    reason: str  # 模型给出的合并理由
 
 
 def nearby_groups(findings: list[Finding], window: int = CROSS_LENS_WINDOW) -> list[list[Finding]]:
-    """Groups of two or more findings, linked by being in the same file, from different lenses and at
-    most ``window`` lines apart. Groups and their members keep the order of ``findings``."""
+    """使用并查集将同文件、不同视角且行号差不超过 ``window`` 的问题聚为若干组。
+
+    仅返回包含至少 2 条问题的分组；组间及组内成员均保持 ``findings`` 的原始顺序。
+    """
     parent = list(range(len(findings)))
 
     def root(i: int) -> int:
+        # 路径压缩查找并查集根节点
         while parent[i] != i:
             parent[i] = parent[parent[i]]
             i = parent[i]
@@ -61,10 +69,10 @@ def find_duplicates(
     strict_tools: bool,
     trace: Trace | None = None,
 ) -> tuple[list[Duplicate], AgentResult | None]:
-    """The findings that repeat one from another lens, each with the finding it repeats.
+    """识别不同视角之间的重复问题，返回 ``(Duplicate 列表, agent 运行结果)``。
 
-    No model call (and None for the run) when no two findings from different lenses are close.
-    When the call fails, nothing is dropped and the run says why.
+    若不存在跨视角的近邻候选组，则不调用模型，直接返回 ``([], None)``；
+    若模型调用失败，采取保守策略不丢弃任何问题，并通过 ``AgentResult`` 返回失败原因。
     """
     groups = nearby_groups(findings)
     if not groups:
@@ -72,6 +80,7 @@ def find_duplicates(
     by_id: dict[str, Finding] = {}
     group_of: dict[str, int] = {}
     labelled: list[list[tuple[str, Finding]]] = []
+    # 为待比较的问题分配临时编号 F1, F2, ...，并记录其所属分组索引
     for n, group in enumerate(groups):
         items = []
         for f in group:
@@ -98,22 +107,27 @@ def find_duplicates(
 
 
 def apply_sets(answer: SubmitDuplicates, by_id: dict[str, Finding], group_of: dict[str, int]) -> list[Duplicate]:
-    """Turn the model's sets into drops. A set naming unknown ids loses them; a set spanning groups is
-    ignored. The findings merged so far form clusters, one per defect, each led by its best-ranked
-    finding and holding at most one finding per lens. A set joins the clusters of its members, unless
-    two of them hold findings from the same lens: that lens's reviewer reported them as separate
-    problems, so the answer is in doubt and the set is ignored (in doubt, keep both)."""
-    replaced: dict[int, Finding] = {}  # id() of a dropped finding → the finding kept in its place
-    lenses: dict[int, set[str]] = {}  # id() of a cluster's lead → the lenses in its cluster
-    reasons: dict[int, tuple[Finding, str]] = {}
+    """将模型返回的重复集合转换为最终的丢弃列表。
+
+    规则如下：
+    - 忽略未知编号；若有效编号不足 2 个或跨越了不同近邻组，整条集合直接忽略；
+    - 已合并的问题会形成一个个缺陷簇，每簇由优先级最高的代表项领衔，且最多包含每个视角各 1 条问题；
+    - 合并一条集合会把成员所在簇合并，但如果合并后会出现同一视角的多条问题（即同一 reviewer
+      曾分别报告过它们），则判定该合并存在疑点，整条集合保守忽略（宁留勿删）。
+    """
+    replaced: dict[int, Finding] = {}  # 被丢弃问题的 id() → 替代它保留的代表问题
+    lenses: dict[int, set[str]] = {}  # 代表问题的 id() → 其所在缺陷簇已包含的视角集合
+    reasons: dict[int, tuple[Finding, str]] = {}  # 被丢弃问题的 id() → (问题对象, 合并理由)
 
     def resolve(f: Finding) -> Finding:
+        """沿替代链找到当前代表整个簇的最终保留问题。"""
         while id(f) in replaced:
             f = replaced[id(f)]
         return f
 
     for s in answer.duplicates:
         names = [i for i in dict.fromkeys(x.strip() for x in s.ids) if i in by_id]
+        # 有效编号少于 2 个，或模型跨组错误归并时，忽略该集合
         if len(names) < 2 or len({group_of[i] for i in names}) > 1:
             continue
         leads = list({id(f): f for f in (resolve(by_id[i]) for i in names)}.values())
@@ -121,6 +135,7 @@ def apply_sets(answer: SubmitDuplicates, by_id: dict[str, Finding], group_of: di
             continue
         clusters = [lenses.get(id(f), {f.lens}) for f in leads]
         joined = set().union(*clusters)
+        # 并集大小小于各簇视角数之和，说明存在同视角冲突，保守放弃本次合并
         if len(joined) < sum(len(c) for c in clusters):
             continue
         kept = min(leads, key=Finding.sort_key)

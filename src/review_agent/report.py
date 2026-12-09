@@ -1,4 +1,4 @@
-"""Terminal and JSON output."""
+"""审查结果的终端文本格式化与 JSON 序列化输出。"""
 
 from __future__ import annotations
 
@@ -7,16 +7,21 @@ from typing import Any
 from .models import Finding
 from .pipeline import ReviewResult
 
+# ANSI 终端颜色/样式转义码映射（按严重程度与文本层次着色）
 _COLORS = {"important": "31", "pre_existing": "33", "nit": "36", "dim": "2", "bold": "1"}
+# 验证结论对应的中文展示标签
 _VERDICT_LABEL = {"confirmed": "已确认", "plausible": "可能成立", None: "未验证"}
 
 
 def _c(text: str, code: str, color: bool) -> str:
+    """按需为文本包裹 ANSI 颜色转义序列。"""
     return f"\033[{_COLORS.get(code, code)}m{text}\033[0m" if color else text
 
 
 def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = False) -> str:
+    """将 ``ReviewResult`` 渲染为人类可读的终端报告文本。"""
     lines: list[str] = []
+    # 头部范围摘要与脱敏提醒
     skipped = f"，跳过 {len(result.skipped)} 个文件" if result.skipped else ""
     lenses = f"；视角：{'、'.join(r.lens for r in result.reviewers)}" if result.reviewers else ""
     lines.append(
@@ -27,6 +32,7 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
         lines.append(_c(f"注意：diff 中有 {result.redactions} 处疑似密钥，发送前已打码", "33", color))
     lines.append("")
 
+    # 按严重程度分组输出所有可见问题
     groups = [
         ("important", "本次改动引入的问题"),
         ("pre_existing", "改动前已存在的问题"),
@@ -43,6 +49,7 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
             shown += 1
         lines.append("")
 
+    # 审查完整性告警或“未发现问题”提示
     if not result.reviewer_ok:
         lines.append(_c("审查未完成，以下结果可能不全：", "31", color))
         for inc in result.incomplete:
@@ -53,6 +60,7 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
         lines.append("未发现问题。")
         lines.append("")
 
+    # 验证、去重未完成警告及隐藏项/详细调试信息（verbose 模式）
     unverified = [i for i in result.incomplete if i.stage == "verifier"]
     if unverified:
         lines.append(_c(f"{len(unverified)} 条问题验证未完成，已按“未验证”保留。", "33", color))
@@ -79,6 +87,7 @@ def render_text(result: ReviewResult, *, color: bool = False, verbose: bool = Fa
 
 
 def _render_finding(f: Finding, color: bool, verbose: bool) -> list[str]:
+    """将单条 ``Finding`` 格式化为终端多行文本。"""
     head = f"[{f.severity}] {f.file}:{f.line}  {f.summary}   ({f.category}，{_VERDICT_LABEL.get(f.verdict, f.verdict)})"
     out = [_c(head, f.severity, color)]
     out.append(_field("失败场景", f.failure_scenario))
@@ -92,7 +101,7 @@ def _render_finding(f: Finding, color: bool, verbose: bool) -> list[str]:
 
 
 def _field(label: str, text: str) -> str:
-    """``  label：text`` with continuation lines indented under the text; blank lines dropped."""
+    """格式化 ``  label：text`` 字段块：过滤空行，并将续行缩进对齐到正文下方。"""
     lines = [ln.rstrip() for ln in text.strip().splitlines() if ln.strip()]
     if not lines:
         return f"  {label}："
@@ -100,6 +109,7 @@ def _field(label: str, text: str) -> str:
 
 
 def _usage_line(result: ReviewResult) -> str:
+    """拼装报告末尾的模型用量、缓存命中率、耗时与估算费用摘要行。"""
     u = result.usage
     parts = [f"模型 {result.model}", f"请求 {u.requests} 次", f"输入 {u.input_tokens:,} token"]
     rate = u.cache_hit_rate
@@ -114,6 +124,7 @@ def _usage_line(result: ReviewResult) -> str:
 
 
 def to_json(result: ReviewResult) -> dict[str, Any]:
+    """将 ``ReviewResult`` 转换为可 JSON 序列化的结构化字典（对应 ``--json`` 输出）。"""
     u = result.usage
     return {
         "scope": {

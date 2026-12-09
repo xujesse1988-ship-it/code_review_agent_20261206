@@ -1,3 +1,4 @@
-"""Local code review agent: finds correctness bugs in a git diff."""
+"""本地代码审查智能体：在 git diff 中发现影响正确性的缺陷。"""
 
+# 包版本号
 __version__ = "0.1.0"
