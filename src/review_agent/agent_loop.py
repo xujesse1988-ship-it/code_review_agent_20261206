@@ -139,6 +139,9 @@ def run_agent(llm: LLMClient, spec: AgentSpec, log: Logger | None = None, trace:
                 content = spec.registry.execute(call.name, call.arguments)
             tool_messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             result.calls.append(_record(turn, call.name, call.arguments, content))
+        if submitted is None and turn < spec.max_turns:
+            # 仅追加到本轮最后一条工具返回末尾，让模型持续感知已用/总轮次，同时不改写历史前缀以保留缓存
+            tool_messages[-1]["content"] += _turn_progress(turn, spec.max_turns, spec.submit_tool)
         messages.extend(tool_messages)
 
         if submitted is not None:
@@ -149,6 +152,13 @@ def run_agent(llm: LLMClient, spec: AgentSpec, log: Logger | None = None, trace:
 
     result.elapsed = time.monotonic() - started
     return result
+
+
+def _turn_progress(turn: int, max_turns: int, submit_tool: str) -> str:
+    """构造附在每轮最后一条工具返回末尾的极短轮次进度提示。"""
+    if turn == max_turns - 1:
+        return f"\n[已用 {turn}/{max_turns} 轮，下一轮为最后一轮，请调用 {submit_tool} 提交]"
+    return f"\n[已用 {turn}/{max_turns} 轮]"
 
 
 def _record(turn: int, name: str, arguments: str, content: str) -> CallRecord:

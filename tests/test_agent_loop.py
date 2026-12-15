@@ -131,8 +131,10 @@ def test_every_tool_call_is_recorded(repo: Path):
     assert missing.name == "read_file" and json.loads(missing.arguments)["path"] == "src/missing.ts"
     assert missing.error.startswith("Error:") and not missing.truncated
     assert calc.error == "" and calc.truncated
-    # output_chars is what the model got: the cut text plus the truncation note
-    assert 200 < calc.output_chars == len(llm.calls[1]["messages"][4]["content"])
+    calc_msg = llm.calls[1]["messages"][4]["content"]
+    assert calc_msg.endswith("\n[已用 1/5 轮]")
+    # output_chars is the tool output itself (cut text plus truncation note), excluding the turn progress footer
+    assert 200 < calc.output_chars == len(calc_msg.removesuffix("\n[已用 1/5 轮]"))
     assert grep.arguments == "{broken json" and grep.error.startswith("Error: 参数不合法")
     assert rejected.name == SUBMIT_FINDINGS and "参数不符合要求" in rejected.error
     assert accepted.error == "" and accepted.output_chars == len("已收到。")
@@ -144,6 +146,33 @@ def test_calls_are_recorded_when_turns_run_out(repo: Path):
     assert result.status == "max_turns"
     assert [(c.turn, c.name, c.error) for c in result.calls] == [(1, "list_files", ""), (2, "list_files", ""),
                                                                   (3, "list_files", "")]
+
+
+def test_turn_progress_appended_to_last_tool_message(repo: Path):
+    llm = FakeLLM(scripted(
+        tool_turn(
+            ("grep", {"pattern": "average", "path_glob": ""}),
+            ("list_files", {"path_glob": "*.md"}),
+        ),
+        tool_turn(("list_files", {"path_glob": "src/*"})),
+        tool_turn(("list_files", {"path_glob": "src/*"})),
+    ))
+    result = run_agent(llm, spec(repo, max_turns=3))
+    assert result.status == "max_turns" and result.turns == 3
+
+    # Turn 1 (2 parallel calls): only the last tool message gets the progress footer.
+    turn1_tools = llm.calls[1]["messages"][-2:]
+    assert "[已用 " not in turn1_tools[0]["content"]
+    assert turn1_tools[1]["content"].endswith("\n[已用 1/3 轮]")
+
+    # Turn 2 (penultimate turn): warns that the next turn is the last chance to submit, without mutating prior history.
+    assert llm.calls[2]["messages"][: len(llm.calls[1]["messages"])] == llm.calls[1]["messages"]
+    assert llm.calls[2]["messages"][-1]["content"].endswith(
+        f"\n[已用 2/3 轮，下一轮为最后一轮，请调用 {SUBMIT_FINDINGS} 提交]"
+    )
+
+    # Turn 3 (final turn, loop ends): no progress footer appended.
+    assert "[已用 " not in result.messages[-1]["content"]
 
 
 def test_stop_ends_the_run_before_its_next_turn(repo: Path):

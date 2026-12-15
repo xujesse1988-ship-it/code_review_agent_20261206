@@ -123,7 +123,8 @@ def test_end_to_end(data: Path, repo: Path, tmp_path: Path, capsys):
     hist_calls, clean_calls = doc["samples"][0]["reviewer_calls"], doc["samples"][1]["reviewer_calls"]
     assert [(c["turn"], c["tool"]) for c in hist_calls] == [(1, "git_show"), (2, "submit_findings")]
     assert hist_calls[0]["args"] == {"rev": "HEAD", "path": "src/calc.ts"}
-    assert hist_calls[0]["output_chars"] == len(script.show_results["buggy"])
+    assert script.show_results["buggy"].endswith("\n[已用 1/30 轮]")
+    assert hist_calls[0]["output_chars"] == len(script.show_results["buggy"].removesuffix("\n[已用 1/30 轮]"))
     assert (hist_calls[0]["error"], hist_calls[0]["truncated"]) == ("", False)
     assert [f["line"] for f in hist_calls[1]["args"]["findings"]] == [3, 9, 13]
     assert clean_calls[0]["error"].startswith("Error: 只能查看本次审查的提交")
